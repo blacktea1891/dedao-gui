@@ -20,6 +20,14 @@ jobs:
         with:
           node-version: '22' # 该项目要求 18+
 
+      - name: 安装 wkhtmltopdf
+        run: |
+          choco install wkhtmltopdf --version=0.12.6 -y  
+          echo "C:\Program Files\wkhtmltopdf\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      
+      - name: 安装 ffmpeg
+        run: choco install ffmpeg -y    
+
       - name: 安装 Wails 打包工具
         run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
 
