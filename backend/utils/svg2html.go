@@ -633,7 +633,7 @@ func OneByOneHtml(eType string, index int, svgContent *SvgContent, toc []EbookTo
 						hasUncloseSpan = false
 					}
 
-					if item.Style != lineStyle && !hasUncloseSpan {
+					if !hasUncloseSpan && ((eType == eBookTypeEpub && item.Style != "") || (eType != eBookTypeEpub && item.Style != lineStyle)) {
 						cont += fmt.Sprintf(`<span style="%s">`, item.Style)
 						currentSpanStyle = item.Style
 						hasUncloseSpan = true
@@ -754,6 +754,18 @@ func OneByOneHtml(eType string, index int, svgContent *SvgContent, toc []EbookTo
 						wrapStyle := style
 						if (item.Fn.Href != "" || (eType == eBookTypeEpub && item.Name == "image")) && lineStyle != "" {
 							wrapStyle = lineStyle
+						}
+						if eType == eBookTypeEpub {
+							// EPUB 字体、字重与斜体均由行内片段负责。行末样式不能覆盖整行。
+							wrapStyle = ""
+							if isCentered {
+								wrapStyle = "display:block;text-align:center"
+							} else if isRight {
+								wrapStyle = "display:block;text-align:right"
+							}
+							if id == "" && wrapStyle == "" {
+								result += "<span>"
+							}
 						}
 						if id != "" && wrapStyle != "" {
 							result += `<span id="` + id + `" style="` + wrapStyle + `">`
@@ -1010,11 +1022,12 @@ func GenLineContentByElement(chapterID string, element *svgparser.Element) (line
 			if style, ok := attr["style"]; ok {
 				style = strings.Replace(style, "fill", "color", -1)
 				ele.Style = style
-				if strings.Contains(style, "font-weight: bold;") {
+				compact := strings.Join(strings.Fields(strings.ToLower(style)), "")
+				if strings.Contains(compact, "font-weight:bold") || strings.Contains(compact, "font-weight:700") ||
+					strings.Contains(compact, "font-weight:800") || strings.Contains(compact, "font-weight:900") {
 					ele.IsBold = true
 				}
-				if strings.Contains(style, "font-style: oblique") ||
-					strings.Contains(style, "font-style: italic") {
+				if strings.Contains(compact, "font-style:oblique") || strings.Contains(compact, "font-style:italic") {
 					ele.IsItalic = true
 				}
 			}

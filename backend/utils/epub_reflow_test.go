@@ -9,6 +9,7 @@ import (
 
 func TestEpubReflow(t *testing.T) {
 	t.Run("ScreenBoundaryAndNotes", checkScreenBoundaryAndNotes)
+	t.Run("MixedTypography", checkMixedTypography)
 	last := HtmlEle{Name: "text", X: "888", Width: "16"}
 	if wrappedNoteX(last, "90") != "904" || wrappedNoteX(last, "906") != "906" {
 		t.Fatal("misplaced wrapped annotation")
@@ -82,5 +83,29 @@ func checkScreenBoundaryAndNotes(t *testing.T) {
 		if href != "notes.xhtml#"+id || !strings.Contains(h.notes[i], "test.xhtml#ref-"+id) {
 			t.Errorf("broken note link: %s", href)
 		}
+	}
+}
+
+func checkMixedTypography(t *testing.T) {
+	normal := HtmlEle{Name: "text", Content: "普通", Style: "font-family:'PingFang SC';font-size:16px;", X: "90", Width: "32", Height: "20"}
+	bold := normal
+	bold.Content, bold.IsBold, bold.Style = "重点", true, "font-weight:700;"
+	italic := normal
+	italic.Content, italic.IsItalic, italic.Style = "Book", true, "font-family:'FZKai-Z03';font-style:italic;"
+	pages := []chapterPage{{width: 1000, keys: []float64{10}, lineContent: map[float64][]HtmlEle{10: {normal, bold, italic, normal, bold}}}}
+	got, _, err := OneByOneHtml(eBookTypeEpub, 1, &SvgContent{ChapterID: "test.xhtml"}, nil, pages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(got))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := HtmlToEpub{}
+	h.sanitizeFontStyles(doc)
+	if doc.Find("p").Text() != "普通重点Book普通重点" || doc.Find("b").Text() != "重点重点" ||
+		doc.Find("i").Text() != "Book" || doc.Find("[style*='font-weight']").Text() != "重点重点" ||
+		doc.Find("[style*='KaiTi']").Text() != "Book" || doc.Find("[style*='PingFang']").Length() != 0 {
+		t.Fatal(got)
 	}
 }

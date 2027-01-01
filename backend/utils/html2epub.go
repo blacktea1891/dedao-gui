@@ -60,6 +60,9 @@ p.dd-heading { text-indent: 0; margin: .75em 0 .4em; font-weight: bold; page-bre
 p.dd-heading + p.dd-heading { margin-top: 0; }
 p.dd-credit { text-indent: 0; text-align: right; margin: 0 0 1.2em; }
 p.dd-source { text-indent: 2em; margin: 0; line-height: 1.8; font-family: KaiTi, STKaiti, serif; }
+p.dd-reading { font-family: KaiTi, STKaiti, 楷体, serif; }
+i, em { font-style: italic; }
+b, strong { font-weight: bold; }
 sup a.duokan-footnote img { width: .72em; height: auto; }
 `
 
@@ -129,6 +132,12 @@ func (h *HtmlToEpub) add(html HtmlContent) (err error) {
 		return
 	}
 	h.sanitizeFontStyles(doc)
+	// Some editions omit the family on a whole reading-list section.
+	doc.Find("h1,h2,h3,h4").Each(func(_ int, heading *goquery.Selection) {
+		if strings.TrimSpace(heading.Text()) == "扩展阅读" {
+			heading.Parent().NextFiltered("div.part").ChildrenFiltered("p.dd-body").AddClass("dd-reading")
+		}
+	})
 	h.linkImageNotes(doc, epubChapterFileName(html.ChapterID, len(h.doc.chapters)))
 
 	h.saveImages(doc)
@@ -171,6 +180,25 @@ func (h *HtmlToEpub) finishNotes() {
 	h.doc.chapters[len(h.doc.chapters)-1].auxiliary = true
 }
 
+// Map known typefaces to local fallbacks. Do not embed or fetch web fonts.
+// The ordinary reading font remains under the reader's control.
+func epubFontFamily(declaration string) string {
+	name := strings.ToLower(declaration)
+	switch {
+	case strings.Contains(name, "fangsong"), strings.Contains(name, "仿宋"):
+		return "font-family:FZFangSong-Z02,FangSong,STFangsong,仿宋,serif;"
+	case strings.Contains(name, "kai"), strings.Contains(name, "楷"):
+		return "font-family:DeDaoJinKai,FZKai-Z03,KaiTi,STKaiti,楷体,serif;"
+	case strings.Contains(name, "song"), strings.Contains(name, "宋体"):
+		return "font-family:SimSun,STSong,宋体,serif;"
+	case strings.Contains(name, "source code"), strings.Contains(name, "mono"):
+		return "font-family:monospace;"
+	case strings.Contains(name, "hei"), strings.Contains(name, "黑体"):
+		return "font-family:SimHei,STHeiti,黑体,sans-serif;"
+	}
+	return ""
+}
+
 func (h *HtmlToEpub) sanitizeFontStyles(doc *goquery.Document) {
 	doc.Find("style").Each(func(i int, style *goquery.Selection) {
 		text := style.Text()
@@ -189,7 +217,7 @@ func (h *HtmlToEpub) sanitizeFontStyles(doc *goquery.Document) {
 		if !ok || inline == "" {
 			return
 		}
-		inline = inlineFontFamilyRE.ReplaceAllString(inline, "")
+		inline = inlineFontFamilyRE.ReplaceAllStringFunc(inline, epubFontFamily)
 		inline = strings.TrimSpace(inline)
 		inline = strings.Trim(inline, ";")
 		if inline == "" {
