@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -117,6 +118,13 @@ var (
 
 // 全局请求控制：检查是否需要等待并设置等待时间
 func waitForNextRequest() {
+	_ = waitForPageRequest(context.Background())
+}
+
+func waitForPageRequest(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	antispiderMutex.Lock()
 
 	// 如果在冷却期，检查是否已经过了冷却时间
@@ -130,7 +138,11 @@ func waitForNextRequest() {
 			waitTime := time.Duration(cooldownTime)*time.Second - time.Since(lastRequestTime)
 			antispiderMutex.Unlock()
 			fmt.Printf("处于反爬虫冷却期，等待 %.1f 秒...\n", waitTime.Seconds())
-			time.Sleep(waitTime)
+			select {
+			case <-time.After(waitTime):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 			// 冷却已结束，先清除标记再去拿令牌：
 			// 若带着标记睡醒直接放行，这批请求会绕过令牌桶集中发出，
 			// 而它们更新 lastRequestTime 后，后续进入者又会被重新判入冷却
@@ -146,13 +158,18 @@ func waitForNextRequest() {
 	// 从令牌桶获取令牌，可能会有等待时间
 	waitTime := globalLimiter.getToken()
 	if waitTime > 0 {
-		time.Sleep(waitTime)
+		select {
+		case <-time.After(waitTime):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 
 	// 更新最后请求时间
 	antispiderMutex.Lock()
 	lastRequestTime = time.Now()
 	antispiderMutex.Unlock()
+	return ctx.Err()
 }
 
 // 记录请求失败
@@ -258,11 +275,21 @@ func ClearAllCache() error {
 }
 
 func withRetry[T any](operation func() (T, error), chapterID string) (result T, err error) {
+	return withRetryContext(context.Background(), operation, chapterID)
+}
+
+func withRetryContext[T any](ctx context.Context, operation func() (T, error), chapterID string) (result T, err error) {
 	backoff := initialBackoff
 	var zero T
 
 	for i := 0; i < maxRetries; i++ {
+		if ctx.Err() != nil {
+			return zero, ctx.Err()
+		}
 		result, err = operation()
+		if ctx.Err() != nil {
+			return zero, ctx.Err()
+		}
 		if err == nil {
 			return result, nil
 		}
@@ -286,7 +313,11 @@ func withRetry[T any](operation func() (T, error), chapterID string) (result T, 
 			}
 
 			fmt.Printf("将在 %v 后重试...\n", backoff)
-			time.Sleep(backoff)
+			select {
+			case <-time.After(backoff):
+			case <-ctx.Done():
+				return zero, ctx.Err()
+			}
 
 			// 指数退避策略
 			backoff = backoff * 2
@@ -306,10 +337,16 @@ func (s *Service) EbookPages(chapterID, token string, index, count, offset int) 
 // EbookPagesSized 按指定布局获取页面（layout 零值回落默认大画布）；
 // 限流、退避与默认路径完全一致
 func (s *Service) EbookPagesSized(chapterID, token string, index, count, offset int, layout EbookPageLayout) (pages *EbookPage, err error) {
+	return s.EbookPagesContext(context.Background(), chapterID, token, index, count, offset, layout)
+}
+
+func (s *Service) EbookPagesContext(ctx context.Context, chapterID, token string, index, count, offset int, layout EbookPageLayout) (*EbookPage, error) {
 	operation := func() (*EbookPage, error) {
 		// 在请求之前检查并等待合适的时间间隔
 		// 使用全局令牌桶限流器来平衡并发请求速率
-		waitForNextRequest()
+		if err := waitForPageRequest(ctx); err != nil {
+			return nil, err
+		}
 
 		// 请求API获取数据
 		body, err := s.reqEbookPagesSized(chapterID, token, index, count, offset, layout)
@@ -341,7 +378,7 @@ func (s *Service) EbookPagesSized(chapterID, token string, index, count, offset 
 		return p, nil
 	}
 
-	return withRetry(operation, chapterID)
+	return withRetryContext(ctx, operation, chapterID)
 }
 
 // EbookDetail get ebook detail

@@ -51,6 +51,7 @@ type OdobDownload struct {
 }
 
 type EBookDownload struct {
+	KeepCache    bool
 	Ctx          context.Context
 	DownloadType int // 1:html, 2:PDF文档, 3:epub
 	ID           int
@@ -410,10 +411,10 @@ func (d *EBookDownload) Download() error {
 		}
 	}
 
-	// 各格式成功生成后清掉本书的页面缓存：内容已写入输出文件，留着只占磁盘。
+	// 默认清除已导出书籍的页面，用户可选择保留到 24 小时 TTL 到期。
 	// 失败路径在 switch 内已 return err，走到这里即成功
-	if d.DownloadType >= 1 && d.DownloadType <= 3 {
-		if clearErr := services.ClearBookCache(detail.Enid); clearErr != nil {
+	if !d.KeepCache && d.DownloadType >= 1 && d.DownloadType <= 3 {
+		if clearErr := services.ClearBookCache(ebookCacheID(detail.Enid)); clearErr != nil {
 			fmt.Printf("Warning: Failed to clear book cache: %v\n", clearErr)
 		}
 	}

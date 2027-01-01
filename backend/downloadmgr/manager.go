@@ -101,6 +101,11 @@ func (m *Manager) Start() error {
 func (m *Manager) Stop() {
 	m.stopOnce.Do(func() {
 		close(m.stopCh)
+		m.runningMu.Lock()
+		for _, cancel := range m.running {
+			cancel()
+		}
+		m.runningMu.Unlock()
 	})
 	m.wg.Wait()
 }
@@ -165,6 +170,14 @@ func (m *Manager) execute(task DownloadTask) {
 
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.runningMu.Lock()
+	select {
+	case <-m.stopCh:
+		m.runningMu.Unlock()
+		cancel()
+		return
+	default:
+	}
+	defer cancel()
 	m.running[task.ID] = cancel
 	m.runningMu.Unlock()
 	defer func() {
@@ -179,6 +192,14 @@ func (m *Manager) execute(task DownloadTask) {
 		ctx:    m.ctx,
 	}
 	err := executor.Execute(ctx, &task, reporter)
+	if err != nil && ctx.Err() != nil {
+		select {
+		case <-m.stopCh:
+			// Keep running tasks recoverable via MarkStartupRecover.
+			return
+		default:
+		}
+	}
 	if err == nil {
 		finishedAt := time.Now()
 		_ = m.repo.UpdateTaskStatus(task.ID, StatusSuccess, map[string]interface{}{
@@ -356,6 +377,7 @@ func (e *EbookExecutor) Execute(ctx context.Context, task *DownloadTask, reporte
 	}
 	app.OutputDir = task.SaveDir
 	d := app.EBookDownload{
+		KeepCache:    task.PayloadJSON == "true",
 		Ctx:          ctx,
 		ID:           task.BizID,
 		EnID:         task.EnID,

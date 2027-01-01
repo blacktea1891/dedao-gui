@@ -9,10 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/yann0917/dedao-gui/backend/config"
 	"github.com/yann0917/dedao-gui/backend/services"
 	"github.com/yann0917/dedao-gui/backend/utils"
 )
@@ -89,12 +89,13 @@ func EbookPage(ctx context.Context, enID string, cb ProgressCallback) (info *ser
 		bookLayout.FontSize, bookLayout.Density,
 		bookLayout.MarginLeft, bookLayout.MarginRight,
 		bookLayout.MarginTop, bookLayout.MarginBottom)
-	// 池大小限制为 1，同一时刻只有一个章节在请求
-	wgp := utils.NewWaitGroupPool(1)
+	// 顺序下载，失败或退出时直接结束，不再调度剩余章节。
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cacheID := ebookCacheID(enID)
 	total, curr := len(info.BookInfo.Orders), 0
-	var chapterMap sync.Map
-	var mu sync.Mutex
-	var firstErr error
+	chapterMap := make(map[string]utils.EbookToc)
 	var svgList []*utils.SvgContent
 	for _, ebookToc := range info.BookInfo.Toc {
 		key := ebookToc.Href
@@ -102,7 +103,7 @@ func EbookPage(ctx context.Context, enID string, cb ProgressCallback) (info *ser
 		if len(href) > 1 {
 			key = href[0]
 		}
-		chapterMap.Store(key, ebookToc)
+		chapterMap[key] = ebookToc
 	}
 	for i, order := range info.BookInfo.Orders {
 		var progress Progress
@@ -112,132 +113,91 @@ func EbookPage(ctx context.Context, enID string, cb ProgressCallback) (info *ser
 		if total > 0 {
 			progress.Pct = curr * 100 / progress.Total
 		}
-		value, ok := chapterMap.Load(order.ChapterID)
+		value, ok := chapterMap[order.ChapterID]
 		if ok {
-			progress.Value = value.(utils.EbookToc).Text
-			chapterMap.Delete(order.ChapterID)
+			progress.Value = value.Text
+			delete(chapterMap, order.ChapterID)
 		}
 		application.Get().Event.Emit("ebookDownload", progress)
 		emitProgress(cb, progress)
-		wgp.Add()
-		go func(i int, order services.EbookOrders) {
-			defer func() {
-				if r := recover(); r != nil {
-					mu.Lock()
-					if firstErr == nil {
-						firstErr = fmt.Errorf("goroutine panic: %v", r)
-					}
-					mu.Unlock()
-				}
-				wgp.Done()
-			}()
-			index, count, offset := 0, downloadPageCount, 0
-			stats := &downloadStats{}
-			pages, err1 := generateEbookPages(enID, order.ChapterID, token.Token, index, count, offset, bookLayout, stats)
-			if err1 != nil {
-				mu.Lock()
-				if firstErr == nil {
-					firstErr = err1
-				}
-				mu.Unlock()
-				return
-			}
-
-			mu.Lock()
-			svgList = append(svgList, &utils.SvgContent{
-				Contents:   pages,
-				ChapterID:  order.ChapterID,
-				PathInEpub: order.PathInEpub,
-				OrderIndex: i,
-			})
-			mu.Unlock()
-		}(i, order)
+		pages, pageErr := generateEbookPages(ctx, cacheID, order.ChapterID, token.Token, bookLayout)
+		if pageErr != nil {
+			return nil, nil, pageErr
+		}
+		svgList = append(svgList, &utils.SvgContent{
+			Contents: pages, ChapterID: order.ChapterID,
+			PathInEpub: order.PathInEpub, OrderIndex: i,
+		})
 	}
-	wgp.Wait()
 	totalPages := 0
 	for _, sc := range svgList {
 		totalPages += len(sc.Contents)
 	}
 	fmt.Printf("[ebook] 全部章节请求完成：%d 章、共 %d 页、耗时 %v\n",
 		len(svgList), totalPages, time.Since(bookStart).Round(time.Second))
-	if firstErr != nil {
-		err = firstErr
-		return
-	}
+
 	svgContent = svgList
 	return
 }
 
-// downloadStats 记录单章的 get_pages 请求情况，用于章节级日志与现场排查
-type downloadStats struct {
-	requests int
+func ebookCacheID(enID string) string {
+	return "v2:" + config.Instance.AcitveUID + ":" + enID
 }
 
-func generateEbookPages(enid, chapterID, token string, index, count, offset int, layout services.EbookPageLayout, stats *downloadStats) (svgList []string, err error) {
-	// Try to load from cache first
-	if cachedPages, found := services.LoadFromCache(enid, chapterID, layout); found {
-		fmt.Printf("使用缓存内容：%s（%d 页）\n", chapterID, len(cachedPages))
-		return cachedPages, nil
+func generateEbookPages(ctx context.Context, enid, chapterID, token string, layout services.EbookPageLayout) (svgList []string, err error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
+	if cached, ok := services.LoadFromCache(enid, chapterID, layout); ok {
+		return cached, nil
+	}
+	const count, offset = downloadPageCount, 0
+	for index := 0; ; {
+		start := time.Now()
+		pageList, pageErr := getService().EbookPagesContext(ctx, chapterID, token, index, count, offset, layout)
+		if pageErr != nil {
+			return nil, pageErr
+		}
+		cost := time.Since(start).Round(time.Millisecond)
 
-	if index == 0 {
-		fmt.Printf("下载章节 %s\n", chapterID)
-	}
-	start := time.Now()
-	pageList, err := getService().EbookPagesSized(chapterID, token, index, count, offset, layout)
-	if err != nil {
-		return
-	}
-	stats.requests++
-	cost := time.Since(start).Round(time.Millisecond)
-
-	// 添加 nil 检查
-	if pageList == nil {
-		err = fmt.Errorf("章节 %s 返回的页面数据为空", chapterID)
-		return
-	}
-
-	if pageList.Pages == nil {
-		err = fmt.Errorf("章节 %s 的页面列表为空", chapterID)
-		return
-	}
-
-	if len(pageList.Pages) == 0 {
-		fmt.Printf("[get_pages] 章节 %s index=%d 返回 0 页（is_end=%v，耗时 %v）\n", chapterID, index, pageList.IsEnd, cost)
-		fmt.Printf("警告: 章节 %s 没有页面内容\n", chapterID)
-		return []string{}, nil
-	}
-
-	for _, item := range pageList.Pages {
-		desContents := DecryptAES(item.Svg)
-		// 调试用：保存解密后的原始 XHTML（chapterID 即文件名），方便定位解析/渲染问题
-		// 按 enid 建子目录，区分不同书籍的 debug 内容
-		// saveDebug(enid, chapterID, desContents)
-		svgList = append(svgList, desContents)
-	}
-
-	fmt.Printf("[get_pages] 章节 %s index=%d → %d 页 is_end=%v（耗时 %v）\n",
-		chapterID, index, len(pageList.Pages), pageList.IsEnd, cost)
-	if len(pageList.Pages) < count {
-		fmt.Printf("[get_pages] 章节 %s 本批返回页数少于请求数（%d<%d），可能是服务端单次上限，将继续按 is_end 翻页\n",
-			chapterID, len(pageList.Pages), count)
-	}
-
-	if !pageList.IsEnd {
-		index += count
-		count = downloadPageCount
-		list, err1 := generateEbookPages(enid, chapterID, token, index, count, offset, layout, stats)
-		if err1 != nil {
-			err = err1
+		// 添加 nil 检查
+		if pageList == nil {
+			err = fmt.Errorf("章节 %s 返回的页面数据为空", chapterID)
 			return
 		}
 
-		svgList = append(svgList, list...)
-	} else {
-		fmt.Printf("章节 %s 下载完成（共 %d 页，%d 次请求）\n", chapterID, len(svgList), stats.requests)
+		if pageList.Pages == nil {
+			err = fmt.Errorf("章节 %s 的页面列表为空", chapterID)
+			return
+		}
+
+		if len(pageList.Pages) == 0 {
+			fmt.Printf("[get_pages] 章节 %s index=%d 返回 0 页（is_end=%v，耗时 %v）\n", chapterID, index, pageList.IsEnd, cost)
+			fmt.Printf("警告: 章节 %s 没有页面内容\n", chapterID)
+			if !pageList.IsEnd {
+				return nil, fmt.Errorf("章节 %s 分页中断", chapterID)
+			}
+			break
+		}
+
+		for _, item := range pageList.Pages {
+			desContents := DecryptAES(item.Svg)
+			// 调试用：保存解密后的原始 XHTML（chapterID 即文件名），方便定位解析/渲染问题
+			// 按 enid 建子目录，区分不同书籍的 debug 内容
+			// saveDebug(enid, chapterID, desContents)
+			svgList = append(svgList, desContents)
+		}
+
+		fmt.Printf("[get_pages] 章节 %s index=%d → %d 页 is_end=%v（耗时 %v）\n",
+			chapterID, index, len(pageList.Pages), pageList.IsEnd, cost)
+		if pageList.IsEnd {
+			break
+		}
+		index += len(pageList.Pages)
 	}
 
-	// Save to cache
+	// 只缓存完整章节，避免重启后把章节尾部当作整章。
+
 	if err := services.SaveToCache(enid, chapterID, layout, svgList); err != nil {
 		fmt.Printf("警告: 无法缓存章节 %s: %v\n", chapterID, err)
 	} else {

@@ -453,14 +453,17 @@ func OneByOneHtml(eType string, index int, svgContent *SvgContent, toc []EbookTo
 		}
 	}
 
+	var prev epubLine
 	for pi, pg := range pages {
-		// 章节锚点 id 只挂首页：屏幕版式下一章有多页，重复 id 会破坏 TOC 跳转
-		result += `
-<div`
+		// EPUB 的物理页不构成段落或章节边界。
 		if pi == 0 {
-			result += ` id="` + svgContent.ChapterID + `"`
+			result += "\n<div id=\"" + svgContent.ChapterID + "\">"
+		} else if eType != eBookTypeEpub {
+			result += "\n<div>"
 		}
-		result += `>`
+		if len(pg.keys) == 0 {
+			prev = epubLine{}
+		}
 		lineContent := pg.lineContent
 		rects := pg.rects
 		keys := pg.keys
@@ -681,17 +684,23 @@ func OneByOneHtml(eType string, index int, svgContent *SvgContent, toc []EbookTo
 					contWOTag += item.Content
 				}
 				if i == len(lineContent[v])-1 {
+					if hasUncloseSpan && eType == eBookTypeEpub {
+						cont += "</span>"
+					}
 					matchH := false
 					contWOTag = html.UnescapeString(contWOTag)
 
 					level := 0
 					for k, v := range tocLevel {
 						contWOTagMatch := strings.ReplaceAll(contWOTag, "&nbsp;", "")
-						if strings.Contains(strings.ReplaceAll(k, " ", ""), contWOTagMatch) {
+						title := strings.ReplaceAll(k, " ", "")
+						if title == contWOTagMatch || (eType != eBookTypeEpub && strings.Contains(title, contWOTagMatch)) {
 							matchH, level = true, v
 							break
 						}
 					}
+					last := prev
+					prev = epubLine{}
 					if contWOTag != "" {
 						// 定位本行对应的 TOC 锚点（id 主信号 + offset 次信号 + 文本兜底）
 						anchorID := tocAnchor.match(lineContent[v], contWOTag)
@@ -699,7 +708,14 @@ func OneByOneHtml(eType string, index int, svgContent *SvgContent, toc []EbookTo
 						if anchorID != "" && id == anchorID {
 							anchorID = ""
 						}
-						if matchH {
+						join := false
+						if eType == eBookTypeEpub && !matchH && rectIdx < 0 {
+							prev = describeEpubLine(lineContent[v], pageWidth, pi, v)
+							join = anchorID == "" && id == "" && last.continues(prev) && strings.HasSuffix(result, "</p>")
+						}
+						if join {
+							result = strings.TrimSuffix(result, "</p>")
+						} else if matchH {
 							result += `
 </div>`
 							result += `<div class='header` + strconv.Itoa(level) + `'`
@@ -756,13 +772,12 @@ func OneByOneHtml(eType string, index int, svgContent *SvgContent, toc []EbookTo
 			result += `
 </div>`
 		}
-		result += `</div>`
-		switch eType {
-		case eBookTypePdf, eBookTypeEpub:
-			result += `
-</body>
-</html>`
+		if eType != eBookTypeEpub || pi == len(pages)-1 {
+			result += "</div>"
 		}
+	}
+	if eType == eBookTypePdf || eType == eBookTypeEpub {
+		result += "\n</body>\n</html>"
 	}
 
 	// 防止将已转义的HTML标签还原

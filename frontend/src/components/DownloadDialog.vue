@@ -37,6 +37,10 @@
                 class="force-option"
             >强制重新下载（默认跳过已下载且完整的音频）</el-checkbox>
 
+            <el-checkbox v-if="props.prodType === 2" v-model="keepCache" class="force-option">
+                导出后保留本地页面缓存（最多 24 小时，方便再次导出）
+            </el-checkbox>
+
             <div class="download-status">
                 <div class="status-header">
                     <span class="status-text">{{ content }}</span>
@@ -57,7 +61,7 @@
 
 <script lang="ts" setup>
 import {computed, onMounted, ref, PropType} from "vue";
-import {EbookDownload, CourseDownload, OdobDownload} from '@backend-bindings/app';
+import {EbookDownloadWithCache, CourseDownload, OdobDownload} from '@backend-bindings/app';
 import {ElMessage} from "element-plus";
 import { Check } from '@element-plus/icons-vue'
 
@@ -66,6 +70,7 @@ const isDownloading = ref(false)
 
 const dialogVisible = ref(false)
 const downloadType = ref(1)
+const keepCache = ref(false)
 const forceRedownload = ref(false)
 
 const props = defineProps({
@@ -125,6 +130,7 @@ const openDialog = () => {
 const closeDialog = () => {
     content.value = '任务将提交到下载队列，可在“下载任务”中查看进度'
     forceRedownload.value = false
+    keepCache.value = false
     emits("close")
 }
 
@@ -135,7 +141,7 @@ const download = async () => {
     try {
         switch (props.prodType) {
             case 2: // Ebook
-                await EbookDownload(props.downloadId, downloadType.value, props.enId)
+                await EbookDownloadWithCache(props.downloadId, downloadType.value, props.enId, keepCache.value)
                 break;
             case 66: // Course
                 await CourseDownload(props.downloadId, props.articleId, downloadType.value, props.enId, forceRedownload.value)

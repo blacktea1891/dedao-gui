@@ -49,16 +49,10 @@ type HtmlToEpub struct {
 	doc          *epubDoc
 }
 
+// 正文使用阅读器的字体及段距，避免把屏幕版式强加给可重排 EPUB。
 const kindleSafeCSS = `
-body, div, p, li, span, a, blockquote, h1, h2, h3, h4, h5, h6 {
-	font-family: STHeiti, STYuan, "Amazon Ember", Helvetica, Arial, sans-serif !important;
-}
-pre, code, kbd, samp {
-	font-family: monospace !important;
-}
-p {
-	margin: 1.5em 0;
-}
+img { max-width: 100%; height: auto; }
+pre, code, kbd, samp { font-family: monospace; }
 `
 
 var (

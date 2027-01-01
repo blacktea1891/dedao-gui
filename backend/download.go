@@ -110,7 +110,11 @@ func (a *App) OdobDownload(id, dType int, data *services.Course, force bool) (er
 	return
 }
 
-func (a *App) EbookDownload(id, dType int, enid string) (err error) {
+func (a *App) EbookDownload(id, dType int, enid string) error {
+	return a.EbookDownloadWithCache(id, dType, enid, false)
+}
+
+func (a *App) EbookDownloadWithCache(id, dType int, enid string, keepCache bool) (err error) {
 	title := "电子书_" + strconv.Itoa(id)
 	if enid != "" {
 		if detail, e := app.EbookDetail(enid); e == nil && detail != nil {
@@ -123,6 +127,7 @@ func (a *App) EbookDownload(id, dType int, enid string) (err error) {
 	}
 	_, err = a.CreateDownloadTask(downloadmgr.CreateTaskRequest{
 		BizType:      downloadmgr.BizTypeEbook,
+		PayloadJSON:  strconv.FormatBool(keepCache),
 		BizID:        id,
 		Title:        title,
 		EnID:         enid,

@@ -1,7 +1,7 @@
 <template>
     <div class="menu-container" style="--wails-draggable:drag" @dblclick="handleTitlebarDblClick">
         <!-- 窗口控制按钮 -->
-        <div class="window-controls" :class="isWindows ? 'windows-style' : 'mac-style'">
+        <div class="window-controls" @mousedown.stop @dblclick.stop :class="isWindows ? 'windows-style' : 'mac-style'">
             <template v-if="isWindows">
                 <!-- Windows 风格 -->
                 <button class="window-btn windows-btn" @click="windowMinimize" title="最小化">
@@ -98,8 +98,12 @@ onMounted(() => {
   initPlatform()
 })
 
-const windowClose = () => {
-  Application.Quit()
+const windowClose = async () => {
+  try {
+    await Window.Close()
+  } catch {
+    await Application.Quit()
+  }
 }
 
 const windowMinimize = () => {
@@ -278,7 +282,16 @@ const handleSelect = (key: string, keyPath: string[]) => {
   align-items: center;
   padding: 0 12px;
   margin-right: 16px;
+  --wails-draggable: no-drag;
   -webkit-app-region: no-drag;
+}
+
+.window-controls :deep(*) {
+  --wails-draggable: no-drag;
+}
+
+.window-btn svg {
+  pointer-events: none;
 }
 
 .window-controls.mac-style {
