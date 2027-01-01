@@ -456,6 +456,7 @@ func OneByOneHtml(eType string, index int, svgContent *SvgContent, toc []EbookTo
 	// 原书已有目标时不要在前一行按 offset 创建同名目录锚点。
 	nativeIDs := make(map[string]bool)
 	if eType == eBookTypeEpub {
+		pages = normalizeEpubRows(pages)
 		for _, page := range pages {
 			for _, line := range page.lineContent {
 				if len(line) > 0 && line[0].ID != "" {
@@ -723,6 +724,9 @@ func OneByOneHtml(eType string, index int, svgContent *SvgContent, toc []EbookTo
 						}
 						if join {
 							result = strings.TrimSuffix(result, "</p>")
+							if last.endsSmall && prev.startsSmall && asciiLetter(last.last) && asciiLetter(prev.first) {
+								result += " "
+							}
 						} else if matchH {
 							result += `
 </div>`

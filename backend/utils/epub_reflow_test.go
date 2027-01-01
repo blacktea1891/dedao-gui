@@ -10,6 +10,7 @@ import (
 func TestEpubReflow(t *testing.T) {
 	t.Run("ScreenBoundaryAndNotes", checkScreenBoundaryAndNotes)
 	t.Run("MixedTypography", checkMixedTypography)
+	t.Run("SmallPrint", checkSmallPrint)
 	last := HtmlEle{Name: "text", X: "888", Width: "16"}
 	if wrappedNoteX(last, "90") != "904" || wrappedNoteX(last, "906") != "906" {
 		t.Fatal("misplaced wrapped annotation")
@@ -107,5 +108,53 @@ func checkMixedTypography(t *testing.T) {
 		doc.Find("i").Text() != "Book" || doc.Find("[style*='font-weight']").Text() != "重点重点" ||
 		doc.Find("[style*='KaiTi']").Text() != "Book" || doc.Find("[style*='PingFang']").Length() != 0 {
 		t.Fatal(got)
+	}
+}
+
+func checkSmallPrint(t *testing.T) {
+	body := HtmlEle{Name: "text", Content: "正文", Style: "font-size:16px", X: "122", Width: "680", Height: "20"}
+	open := HtmlEle{Name: "text", Content: "（示例", Style: "font-size:13px", X: "802", Width: "98", Height: "15", IsSub: true}
+	closeText := open
+	closeText.X, closeText.Width, closeText.Content = "90", "52", "说明）"
+	end := body
+	end.X, end.Width, end.Content, end.Newline = "142", "100", "结束。", true
+	dup := closeText
+	dup.IsSub, dup.IsFn = false, true
+	script := open
+	script.Content = "2"
+	pages := []chapterPage{
+		{width: 1000, keys: []float64{10, 42}, lineContent: map[float64][]HtmlEle{
+			10: {body, open}, 42: {closeText, end},
+		}},
+		{width: 1000, keys: []float64{10, 13, 44}, lineContent: map[float64][]HtmlEle{
+			10: {dup}, 13: {end}, 44: {body, script},
+		}},
+	}
+	render := func() *goquery.Document {
+		got, _, err := OneByOneHtml(eBookTypeEpub, 1, &SvgContent{ChapterID: "test.xhtml"}, nil, pages)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(got))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	doc := render()
+	if doc.Find("p").Length() != 2 || doc.Find("p").First().Text() != "正文（示例说明）结束。" ||
+		doc.Find("sub").Text() != "2" || doc.Find("sup").Length() != 0 ||
+		!pages[0].lineContent[10][1].IsSub {
+		t.Fatal(doc.Text())
+	}
+	pages = pages[:1]
+	pages[0].lineContent[10][1].Content = "（Test"
+	pages[0].lineContent[42][0].Content = "Name）"
+	if got := render().Find("p").Text(); got != "正文（Test Name）结束。" {
+		t.Fatal(got)
+	}
+	pages[0].lineContent[10][1].Newline = true
+	if render().Find("p").Length() != 2 {
+		t.Fatal("explicit line break lost")
 	}
 }

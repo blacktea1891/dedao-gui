@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Repository struct {
@@ -165,6 +166,32 @@ func (r *Repository) ClaimPendingTasks(limit int) ([]DownloadTask, error) {
 		}
 	}
 	return claimed, nil
+}
+
+// A queued copy can outlive a pause or cancellation in the database.
+func (r *Repository) startQueued(id string) (bool, error) {
+	now := time.Now()
+	result := r.db.Model(&DownloadTask{}).Where("id = ? AND status = ?", id, StatusQueued).
+		Updates(map[string]interface{}{
+			"status": StatusRunning, "started_at": now, "updated_at": now,
+			"error_code": "", "error_message": "",
+		})
+	return result.RowsAffected == 1, result.Error
+}
+
+// Persist the pause in one statement, including pending retries and tasks
+// already buffered in the dispatcher. Other active workers own their tasks.
+func (r *Repository) pauseDeniedEbooks(id string) ([]DownloadTask, error) {
+	var paused []DownloadTask
+	err := r.db.Model(&paused).Clauses(clause.Returning{}).
+		Where("biz_type = ? AND (status IN ? OR (id = ? AND status = ?))",
+			BizTypeEbook, []string{StatusPending, StatusQueued}, id, StatusRunning).
+		Updates(map[string]interface{}{
+			"status": StatusPaused, "next_retry_at": nil, "updated_at": time.Now(),
+			"error_code":    "EBOOK_FORBIDDEN",
+			"error_message": "得到网页端拒绝访问（HTTP 403），电子书下载已暂停。请确认网页能正常阅读后手动继续。",
+		}).Error
+	return paused, err
 }
 
 func (r *Repository) UpdateTaskStatus(id string, status string, fields map[string]interface{}) error {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"time"
 
@@ -160,12 +161,14 @@ func (m *Manager) execute(task DownloadTask) {
 		return
 	}
 
-	startedAt := time.Now()
-	_ = m.repo.UpdateTaskStatus(task.ID, StatusRunning, map[string]interface{}{
-		"started_at":    &startedAt,
-		"error_code":    "",
-		"error_message": "",
-	})
+	started, startErr := m.repo.startQueued(task.ID)
+	if startErr != nil {
+		fmt.Printf("启动下载任务失败: %v\n", startErr)
+		return
+	}
+	if !started {
+		return
+	}
 	m.emitStatus(task.ID, StatusRunning, 0, "", "")
 
 	ctx, cancel := context.WithCancel(m.ctx)
@@ -236,7 +239,26 @@ func (m *Manager) execute(task DownloadTask) {
 		m.emitStatus(task.ID, StatusCanceled, task.Progress, "TASK_CANCELED", "任务已取消")
 		return
 	}
+	if ebookAccessDenied(task.BizType, err) {
+		paused, pauseErr := m.repo.pauseDeniedEbooks(task.ID)
+		if pauseErr != nil {
+			fmt.Printf("暂停电子书队列失败: %v\n", pauseErr)
+			// Never schedule an automatic retry for a rejected request.
+			task.MaxRetries = 0
+			_ = m.failTask(task, "EBOOK_FORBIDDEN", err.Error())
+			return
+		}
+		for _, t := range paused {
+			m.emitStatus(t.ID, t.Status, t.Progress, t.ErrorCode, t.ErrorMessage)
+		}
+		return
+	}
 	_ = m.failTask(task, "TASK_INTERNAL_ERROR", err.Error())
+}
+
+func ebookAccessDenied(bizType string, err error) bool {
+	var status *services.HTTPStatusError
+	return bizType == BizTypeEbook && errors.As(err, &status) && status.Code == http.StatusForbidden
 }
 
 func (m *Manager) failTask(task DownloadTask, code, msg string) error {
