@@ -34,7 +34,46 @@ jobs:
           go install "github.com/wailsapp/wails/v3/cmd/wails3@$version"
 
       - name: 编译 Windows x64 应用
-        run: wails3 build GOOS=windows ARCH=amd64
+        shell: pwsh
+        env:
+          CGO_ENABLED: '1'
+          CC: gcc
+        run: |
+          $target = gcc -dumpmachine
+          if ($target -notmatch '^x86_64-.*mingw') { throw "需要 x64 MinGW GCC，当前为 $target" }
+          wails3 build GOOS=windows ARCH=amd64 CGO_ENABLED=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # 检查最终 EXE，避免 Taskfile 默认值导致 SQLite 仅编入占位实现。
+          $info = go version -m bin/dedao-gui.exe
+          if (!($info -match 'CGO_ENABLED=1') -or !($info -match 'github.com/mattn/go-sqlite3')) {
+            throw 'EXE 缺少 CGO 或 SQLite 驱动'
+          }
+
+      - name: 验证下载任务表能在 SQLite 中创建和查询
+        shell: pwsh
+        env:
+          CGO_ENABLED: '1'
+          CC: gcc
+        run: |
+          $test = Join-Path $env:RUNNER_TEMP 'check_sqlite.go'
+          @'
+          package main
+          import (
+              "github.com/yann0917/dedao-gui/backend/downloadmgr"
+              "gorm.io/driver/sqlite"
+              "gorm.io/gorm"
+          )
+          func main() {
+              db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+              if err != nil { panic(err) }
+              task := &downloadmgr.DownloadTask{}
+              if err := db.AutoMigrate(task); err != nil { panic(err) }
+              var count int64
+              if err := db.Model(task).Count(&count).Error; err != nil { panic(err) }
+          }
+          '@ | Set-Content -Encoding utf8 $test
+          go run -trimpath -tags production $test
 
       - name: 上传 Windows 可执行文件
         uses: actions/upload-artifact@v4
