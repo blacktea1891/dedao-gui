@@ -734,6 +734,9 @@ func OneByOneHtml(eType string, index int, svgContent *SvgContent, toc []EbookTo
 						} else {
 							result += `
 	<p`
+							if eType == eBookTypeEpub {
+								result += epubParagraphClass(prev, contWOTag, firstX, pageWidth, lineStyle)
+							}
 							if anchorID != "" {
 								result += ` id="` + anchorID + `"`
 							}
@@ -1063,6 +1066,13 @@ func GenLineContentByElement(chapterID string, element *svgparser.Element) (line
 			ele.Href = parseAttrHref(attr)
 			ele.Alt = parseAttrAlt(attr)
 			ele.Name = children.Name
+			// 角标单独折到下一屏/行时，X 会回到左边距。若上面已经
+			// 把它归到前一行，就必须同时恢复其行末顺序，避免切开行首词语。
+			if ele.Name == "image" && w < footNoteImgW && ele.Alt != "" && ele.Class != "" && ele.Y != attr["y"] {
+				if row := lineContent[yInt]; len(row) > 0 {
+					ele.X = wrappedNoteX(row[len(row)-1], ele.X)
+				}
+			}
 
 			if (children.Name == "text") ||
 				children.Name == "image" {

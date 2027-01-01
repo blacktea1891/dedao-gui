@@ -9,6 +9,14 @@ import (
 
 func TestEpubReflow(t *testing.T) {
 	t.Run("ScreenBoundaryAndNotes", checkScreenBoundaryAndNotes)
+	last := HtmlEle{Name: "text", X: "888", Width: "16"}
+	if wrappedNoteX(last, "90") != "904" || wrappedNoteX(last, "906") != "906" {
+		t.Fatal("misplaced wrapped annotation")
+	}
+	if epubParagraphClass(epubLine{width: 1000}, "正文", 122, 1000, "") != ` class="dd-body"` ||
+		epubParagraphClass(epubLine{}, "小标题", 90, 1000, "font-weight: bold") != ` class="dd-heading"` {
+		t.Fatal("paragraph classification failed")
+	}
 	line := func(x, width int, y, content string, hard bool) string {
 		s := strings.Replace(fixtureScreenText(x, width, "", y, content), `len="4"`, `len="18"`, 1)
 		if !hard {

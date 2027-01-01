@@ -98,3 +98,31 @@ func (a epubLine) continues(b epubLine) bool {
 	}
 	return b.page == a.page+1 || (b.page == a.page && b.y > a.y && b.y-a.y <= a.h*2.3)
 }
+
+func wrappedNoteX(last HtmlEle, x string) string {
+	left, err := strconv.ParseFloat(last.X, 64)
+	pos, err2 := strconv.ParseFloat(x, 64)
+	width, _ := strconv.ParseFloat(last.Width, 64)
+	if last.Name != "text" || err != nil || err2 != nil || pos >= left || width <= 0 {
+		return x
+	}
+	return strconv.FormatFloat(left+width, 'f', -1, 64)
+}
+
+func epubParagraphClass(line epubLine, content string, x, width float64, style string) string {
+	t := strings.TrimSpace(content)
+	if strings.Contains(strings.ReplaceAll(style, " ", ""), "font-weight:bold") && line.width == 0 {
+		return ` class="dd-heading"`
+	}
+	if strings.HasPrefix(t, "——") && x > width*0.45 {
+		return ` class="dd-credit"`
+	}
+	if strings.HasPrefix(t, "资料来源：") || strings.HasPrefix(t, "数据来源：") || strings.HasPrefix(t, "注：") {
+		return ` class="dd-source"`
+	}
+	if line.width > 0 && width < 3000 && x >= width*0.11 && x <= width*0.145 &&
+		!strings.HasPrefix(content, "　") && !strings.HasPrefix(content, "  ") {
+		return ` class="dd-body"`
+	}
+	return ""
+}

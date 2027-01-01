@@ -55,6 +55,12 @@ type HtmlToEpub struct {
 const kindleSafeCSS = `
 img { max-width: 100%; height: auto; }
 pre, code, kbd, samp { font-family: monospace; }
+p.dd-body { margin: 0; text-indent: 2em; line-height: 1.8; }
+p.dd-heading { text-indent: 0; margin: .75em 0 .4em; font-weight: bold; page-break-after: avoid; }
+p.dd-heading + p.dd-heading { margin-top: 0; }
+p.dd-credit { text-indent: 0; text-align: right; margin: 0 0 1.2em; }
+p.dd-source { text-indent: 2em; margin: 0; line-height: 1.8; font-family: KaiTi, STKaiti, serif; }
+sup a.duokan-footnote img { width: .72em; height: auto; }
 `
 
 var (
