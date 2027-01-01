@@ -1,41 +1,44 @@
 name: Build dedao-gui
 
 on:
-  workflow_dispatch: # 允许你在 GitHub 网页上手动点击触发打包
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build-windows:
     runs-on: windows-latest
+    timeout-minutes: 40
     steps:
       - name: 获取代码
-        uses: actions/checkout@v4
-
-      - name: 安装 Go 环境
-        uses: actions/setup-go@v5
+        uses: actions/checkout@v5
         with:
-          go-version: '1.23' # 该项目要求 1.23+
+          persist-credentials: false
 
-      - name: 安装 Node.js 环境
-        uses: actions/setup-node@v4
+      - name: 按 go.mod 安装 Go
+        uses: actions/setup-go@v6
         with:
-          node-version: '22' # 该项目要求 18+
+          go-version-file: go.mod
 
-      - name: 安装 wkhtmltopdf
+      - name: 安装 Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: 安装与项目一致的 Wails v3 CLI
+        shell: pwsh
         run: |
-          choco install wkhtmltopdf --version=0.12.6 -y  
-          echo "C:\Program Files\wkhtmltopdf\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      
-      - name: 安装 ffmpeg
-        run: choco install ffmpeg -y    
+          $version = go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3
+          if ($LASTEXITCODE -ne 0 -or !$version) { throw '无法读取 Wails v3 版本' }
+          go install "github.com/wailsapp/wails/v3/cmd/wails3@$version"
 
-      - name: 安装 Wails 打包工具
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
+      - name: 编译 Windows x64 应用
+        run: wails3 build GOOS=windows ARCH=amd64
 
-      - name: 执行打包命令
-        run: wails build -platform windows/amd64
-
-      - name: 上传打包好的程序
+      - name: 上传 Windows 可执行文件
         uses: actions/upload-artifact@v4
         with:
           name: dedao-gui-windows
-          path: build/bin/
+          path: bin/dedao-gui.exe
+          if-no-files-found: error
