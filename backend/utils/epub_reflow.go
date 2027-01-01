@@ -16,12 +16,21 @@ type epubLine struct {
 
 func describeEpubLine(items []HtmlEle, width float64, page int, y float64) epubLine {
 	var line epubLine
+	allBold := true
 	for _, item := range items {
+		if item.Name == "image" && item.Class != "" && item.Alt != "" {
+			if w, err := strconv.ParseFloat(item.Width, 64); err == nil && w < footNoteImgW {
+				continue // 行内脚注不应断开正文
+			}
+		}
 		if item.Name != "text" {
 			return epubLine{}
 		}
 		if item.IsFn || item.IsSub || item.Fn.Href != "" {
 			continue
+		}
+		if strings.TrimSpace(item.Content) != "" && !item.IsBold {
+			allBold = false
 		}
 		x, _ := strconv.ParseFloat(item.X, 64)
 		w, _ := strconv.ParseFloat(item.Width, 64)
@@ -38,7 +47,41 @@ func describeEpubLine(items []HtmlEle, width float64, page int, y float64) epubL
 		line.end = math.Max(line.end, x+w)
 		line.hardBreak = line.hardBreak || item.Newline
 	}
+	// 独立粗体行可能是未列入目录的小标题，不能接到前一段或吞掉下一段。
+	if allBold {
+		return epubLine{}
+	}
 	return line
+}
+
+// Only compare the last and first rows of adjacent screens. Avoid deleting
+// repeated text in the body or distinct lines at known different offsets.
+func epubPageOverlap(a, b []HtmlEle) bool {
+	if len(a) == 0 || len(a) != len(b) {
+		return false
+	}
+	var text strings.Builder
+	sameOffset := false
+	for i, x := range a {
+		y := b[i]
+		if x.Name != y.Name || x.Content != y.Content || x.Alt != y.Alt ||
+			x.Style != y.Style || x.ID != y.ID || x.AnchorName != y.AnchorName ||
+			x.AnchorChapter != y.AnchorChapter || x.IsBold != y.IsBold || x.IsItalic != y.IsItalic {
+			return false
+		}
+		if x.Name == "image" && (x.Alt == "" || x.Class != y.Class) {
+			return false
+		}
+		if x.Offset != "" && y.Offset != "" && x.Offset != "0" && y.Offset != "0" {
+			if x.Offset != y.Offset {
+				return false
+			}
+			sameOffset = true
+		}
+		text.WriteString(x.Content)
+	}
+	n := len([]rune(strings.TrimSpace(text.String())))
+	return n >= 6 || (sameOffset && n > 0)
 }
 
 func (a epubLine) continues(b epubLine) bool {

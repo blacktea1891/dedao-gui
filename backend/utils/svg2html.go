@@ -453,6 +453,17 @@ func OneByOneHtml(eType string, index int, svgContent *SvgContent, toc []EbookTo
 		}
 	}
 
+	// 原书已有目标时不要在前一行按 offset 创建同名目录锚点。
+	nativeIDs := make(map[string]bool)
+	if eType == eBookTypeEpub {
+		for _, page := range pages {
+			for _, line := range page.lineContent {
+				if len(line) > 0 && line[0].ID != "" {
+					nativeIDs[line[0].ID] = true
+				}
+			}
+		}
+	}
 	var prev epubLine
 	for pi, pg := range pages {
 		// EPUB 的物理页不构成段落或章节边界。
@@ -467,6 +478,12 @@ func OneByOneHtml(eType string, index int, svgContent *SvgContent, toc []EbookTo
 		lineContent := pg.lineContent
 		rects := pg.rects
 		keys := pg.keys
+		if eType == eBookTypeEpub && pi > 0 && len(keys) > 0 {
+			prior := pages[pi-1]
+			if n := len(prior.keys); n > 0 && epubPageOverlap(prior.lineContent[prior.keys[n-1]], lineContent[keys[0]]) {
+				keys = keys[1:]
+			}
+		}
 
 		// 对齐阈值按本页实际版面宽度计算。屏幕版式页宽只有几百 px，
 		// 元素几何与大画布完全不同，写死 60000 会让居中/靠右判断全部失效
@@ -572,20 +589,11 @@ func OneByOneHtml(eType string, index int, svgContent *SvgContent, toc []EbookTo
 						if len(style) > 0 {
 							img = `<div style="` + style + `">` + img + `</div>`
 						}
-						if w < footNoteImgW {
-							// epub popup comment
-							if len(item.Class) > 0 {
-								footnoteId := "footnote-" + strconv.Itoa(index) + "-" + strconv.Itoa(i)
-								img = `
-	<sup><a class="duokan-footnote" epub:type="noteref" href="#` + footnoteId + `"> <img width="` + strconv.FormatFloat(w, 'f', 0, 64) +
-									`" src="` + item.Href +
-									`" alt="` + item.Alt +
-									`" zy-footnote="` + item.Alt +
-									`" class="` + item.Class + ` zhangyue-footnote qqreader-footnote"/></a></sup>`
-								result += `<aside epub:type="footnote" id="` + footnoteId +
-									`"><ol class="duokan-footnote-content" style="list-style:none;padding:0px;margin:0px;"><li class="duokan-footnote-item" id="` +
-									footnoteId + `"></a>` + item.Alt + `</li></ol></aside>`
-							}
+						if w < footNoteImgW && item.Class != "" && item.Alt != "" {
+							// 正文只留下行内引用。打包时分配唯一 ID，并将注释放入非线性文档。
+							note := html.EscapeString(html.UnescapeString(item.Alt))
+							img = fmt.Sprintf(`<sup><a class="duokan-footnote" epub:type="noteref"><img width="%.0f" src="%s" alt="%s" zy-footnote="%s" class="%s zhangyue-footnote qqreader-footnote"/></a></sup>`,
+								w, html.EscapeString(item.Href), note, note, html.EscapeString(item.Class))
 						}
 					}
 
@@ -705,7 +713,7 @@ func OneByOneHtml(eType string, index int, svgContent *SvgContent, toc []EbookTo
 						// 定位本行对应的 TOC 锚点（id 主信号 + offset 次信号 + 文本兜底）
 						anchorID := tocAnchor.match(lineContent[v], contWOTag)
 						// 行内已有同名 id（SVG 自带锚点）时避免生成重复 id
-						if anchorID != "" && id == anchorID {
+						if anchorID != "" && (id == anchorID || (eType == eBookTypeEpub && nativeIDs[anchorID])) {
 							anchorID = ""
 						}
 						join := false
@@ -732,7 +740,7 @@ func OneByOneHtml(eType string, index int, svgContent *SvgContent, toc []EbookTo
 							result += `>`
 						}
 					}
-					if i > 1 && item.Name == "image" {
+					if i > 1 && item.Name == "image" && eType != eBookTypeEpub {
 						style = lineContent[v][i-1].Style
 					}
 					if cont != "" {
@@ -741,7 +749,7 @@ func OneByOneHtml(eType string, index int, svgContent *SvgContent, toc []EbookTo
 						// 避免角标的小蓝样式污染整行正文（正文变蓝/变小）；
 						// 行末为正常正文/图片时保留 style（含 display:block/居中）。
 						wrapStyle := style
-						if item.Fn.Href != "" && lineStyle != "" {
+						if (item.Fn.Href != "" || (eType == eBookTypeEpub && item.Name == "image")) && lineStyle != "" {
 							wrapStyle = lineStyle
 						}
 						if id != "" && wrapStyle != "" {

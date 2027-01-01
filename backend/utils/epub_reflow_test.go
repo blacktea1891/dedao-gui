@@ -3,9 +3,12 @@ package utils
 import (
 	"strings"
 	"testing"
+
+	"github.com/PuerkitoBio/goquery"
 )
 
 func TestEpubReflow(t *testing.T) {
+	t.Run("ScreenBoundaryAndNotes", checkScreenBoundaryAndNotes)
 	line := func(x, width int, y, content string, hard bool) string {
 		s := strings.Replace(fixtureScreenText(x, width, "", y, content), `len="4"`, `len="18"`, 1)
 		if !hard {
@@ -33,6 +36,43 @@ func TestEpubReflow(t *testing.T) {
 			if strings.Count(got, fragment) != 1 {
 				t.Fatalf("lost or repeated %s", fragment)
 			}
+		}
+	}
+}
+
+func checkScreenBoundaryAndNotes(t *testing.T) {
+	body := HtmlEle{Name: "text", Content: "这一行正文刚好排满一行", X: "90", Width: "820", Height: "20", Style: "font-size:16px"}
+	heading := body
+	heading.Content, heading.IsBold, heading.Width = "小标题", true, "48"
+	note := HtmlEle{Name: "image", Class: "epub-footnote", Alt: "提示内容", Width: "11", Height: "11", X: "220", Href: "note.png"}
+	tail := body
+	tail.Content, tail.Width = "这句延续上页", "130"
+	sc := &SvgContent{ChapterID: "test.xhtml"}
+	pages := []chapterPage{
+		{width: 1000, keys: []float64{10}, lineContent: map[float64][]HtmlEle{10: {body}}},
+		{width: 1000, keys: []float64{10, 42, 74, 106, 138}, lineContent: map[float64][]HtmlEle{
+			10: {body}, 42: {tail, note}, 74: {body}, 106: {heading}, 138: {tail, note},
+		}},
+	}
+	got, _, err := OneByOneHtml(eBookTypeEpub, 1, sc, nil, pages)
+	if err != nil || strings.Count(got, "</p>") != 4 || strings.Count(got, body.Content) != 2 || strings.Contains(got, "<aside") {
+		t.Fatalf("incorrect page join or heading: %v %s", err, got)
+	}
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(got))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := HtmlToEpub{doc: newEpubDoc("title", "author", "", kindleSafeCSS), notesFile: "notes.xhtml"}
+	h.linkImageNotes(doc, sc.ChapterID)
+	h.finishNotes()
+	if len(h.notes) != 2 || !strings.Contains(h.doc.contentOPF(), `linear="no"`) ||
+		doc.Find("p").Eq(2).Text() != "小标题" || strings.Contains(doc.Find("body").Text(), note.Alt) {
+		t.Fatalf("notes or heading in body: %s", got)
+	}
+	for i, id := range []string{"dd-note-1", "dd-note-2"} {
+		href, _ := doc.Find("sup a").Eq(i).Attr("href")
+		if href != "notes.xhtml#"+id || !strings.Contains(h.notes[i], "test.xhtml#ref-"+id) {
+			t.Errorf("broken note link: %s", href)
 		}
 	}
 }

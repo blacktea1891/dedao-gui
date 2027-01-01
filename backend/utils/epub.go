@@ -32,6 +32,7 @@ type epubDoc struct {
 }
 
 type epubChapter struct {
+	auxiliary bool // 跳转访问，不在连续阅读时展示
 	id      string
 	href    string // 相对 OEBPS/ 的文件名（保留 ChapterID 原名，目录与脚注链接按原名解析）
 	content string // 完整 XHTML 文档
@@ -348,7 +349,11 @@ func (d *epubDoc) contentOPF() string {
 
 	sb.WriteString("\n  </manifest>\n  <spine toc=\"ncx\">")
 	for _, ch := range d.chapters {
-		sb.WriteString("\n    <itemref idref=\"" + ch.id + "\"/>")
+		linear := ""
+		if ch.auxiliary {
+			linear = ` linear="no"`
+		}
+		sb.WriteString("\n    <itemref idref=\"" + ch.id + "\"" + linear + "/>")
 	}
 	sb.WriteString("\n  </spine>\n</package>\n")
 	return sb.String()

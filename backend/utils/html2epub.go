@@ -47,6 +47,8 @@ type HtmlToEpub struct {
 	downloads    map[string]string // src -> 本地文件
 	refs         map[string]string // src -> epub 内部 href
 	doc          *epubDoc
+	notesFile    string
+	notes        []string
 }
 
 // 正文使用阅读器的字体及段距，避免把屏幕版式强加给可重排 EPUB。
@@ -73,6 +75,15 @@ func (h *HtmlToEpub) Run() (err error) {
 		return
 	}
 
+	h.notes = nil
+	names := make(map[string]bool)
+	for _, chapter := range h.HTML {
+		names[epubChapterFileName(chapter.ChapterID, 0)] = true
+	}
+	h.notesFile = "dedao-notes.xhtml"
+	for names[h.notesFile] {
+		h.notesFile = "extra-" + h.notesFile
+	}
 	for _, html := range h.HTML {
 		if err = h.add(html); err != nil {
 			err = fmt.Errorf("parse %#v failed: %s", html, err)
@@ -81,6 +92,7 @@ func (h *HtmlToEpub) Run() (err error) {
 	}
 
 	h.doc.buildNavTree(h.Toc)
+	h.finishNotes()
 	if err = h.doc.write(h.Output); err != nil {
 		return fmt.Errorf("cannot write output epub: %s", err)
 	}
@@ -111,6 +123,7 @@ func (h *HtmlToEpub) add(html HtmlContent) (err error) {
 		return
 	}
 	h.sanitizeFontStyles(doc)
+	h.linkImageNotes(doc, epubChapterFileName(html.ChapterID, len(h.doc.chapters)))
 
 	h.saveImages(doc)
 	doc.Find("img").
@@ -124,6 +137,32 @@ func (h *HtmlToEpub) add(html HtmlContent) (err error) {
 	}
 	h.doc.addChapter(html.ChapterID, epubXHTMLDoc(h.Title, content))
 	return
+}
+
+// Inline note images are already paired with the original note text. Assign
+// book-wide IDs instead of reusing the character position within each line.
+func (h *HtmlToEpub) linkImageNotes(doc *goquery.Document, chapter string) {
+	doc.Find("a.duokan-footnote").Each(func(_ int, a *goquery.Selection) {
+		img := a.Find("img").First()
+		note, _ := img.Attr("zy-footnote")
+		if note == "" {
+			return
+		}
+		id := fmt.Sprintf("dd-note-%d", len(h.notes)+1)
+		a.SetAttr("id", "ref-"+id).SetAttr("href", h.notesFile+"#"+id).SetAttr("title", note)
+		img.SetAttr("alt", "注")
+		h.notes = append(h.notes, fmt.Sprintf(
+			`<aside epub:type="footnote" role="doc-footnote" id="%s"><p>%s <a href="%s#ref-%s" role="doc-backlink">返回正文</a></p></aside>`,
+			id, xmlEscapeText(note), xmlEscapeAttr(chapter), id))
+	})
+}
+
+func (h *HtmlToEpub) finishNotes() {
+	if len(h.notes) == 0 {
+		return
+	}
+	h.doc.addChapter(h.notesFile, epubXHTMLDoc("注释", strings.Join(h.notes, "\n")))
+	h.doc.chapters[len(h.doc.chapters)-1].auxiliary = true
 }
 
 func (h *HtmlToEpub) sanitizeFontStyles(doc *goquery.Document) {
