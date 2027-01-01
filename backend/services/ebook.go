@@ -1,19 +1,25 @@
 package services
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/yann0917/dedao-gui/backend/utils"
 )
 
-const (
+// 重试次数、初始退避与冷却时间用变量以便测试注入更短的时间
+var (
 	maxRetries     = 3
 	initialBackoff = 3 * time.Second
-	retryDelay     = 1 * time.Second
+	// 触发反爬虫后的冷却时间（秒）
+	cooldownTime = 60
+)
+
+const (
+	retryDelay = 1 * time.Second
 	// 缓存前缀
 	ebookPageCachePrefix = "ebook:page:"
 	// 缓存过期时间：24小时
@@ -21,36 +27,47 @@ const (
 	// 请求间隔时间范围（秒）
 	minRequestInterval = 1
 	maxRequestInterval = 3
-	// 触发反爬虫后的冷却时间（秒）
-	cooldownTime = 60
 	// 最大连续失败次数，超过此数认为触发了反爬虫
 	maxConsecutiveFailures = 3
-	// 全局请求令牌桶大小
-	tokenBucketSize = 5
-	// 令牌产生速率（秒/个）
-	tokenRefillRate = 0.5
+	// 全局请求令牌桶大小：1 表示不做开局突发，恒定按速率逐个放行
+	tokenBucketSize = 1
+	// 令牌产生速率（个/秒）：0.2 = 每 5 秒最多 1 个 get_pages 请求。
+	tokenRefillRate = 0.2
+	// 每次放行叠加的随机延迟范围 [requestDelayMin, requestDelayMax)：
+	// 相邻请求间隔 = 基础间隔 ± 两次延迟之差，约 3.3~6.7 秒且不可预测，避免固定节奏触发风控
+	requestDelayMin = 300 * time.Millisecond
+	requestDelayMax = 2 * time.Second
 )
 
 // requestLimiter 请求限流器
 type requestLimiter struct {
-	tokens         int        // 当前可用令牌数
-	maxTokens      int        // 最大令牌数
-	refillRate     float64    // 令牌填充速率（个/秒）
-	lastRefillTime time.Time  // 上次填充时间
-	mutex          sync.Mutex // 互斥锁
+	tokens         int           // 当前可用令牌数；为负表示已预支（排队等待）的个数
+	maxTokens      int           // 最大令牌数
+	refillRate     float64       // 令牌填充速率（个/秒）
+	lastRefillTime time.Time     // 上次填充时间
+	delayMin       time.Duration // 每次放行叠加的随机延迟下界
+	delayMax       time.Duration // 每次放行叠加的随机延迟上界（不含）
+	mutex          sync.Mutex    // 互斥锁
 }
 
-// newRequestLimiter 创建新的请求限流器
+// newRequestLimiter 创建生产配置的请求限流器（含随机延迟）
 func newRequestLimiter(maxTokens int, refillRate float64) *requestLimiter {
+	return newRequestLimiterWithDelay(maxTokens, refillRate, requestDelayMin, requestDelayMax)
+}
+
+// newRequestLimiterWithDelay 创建指定随机延迟范围的请求限流器；测试传 0, 0 可跳过延迟
+func newRequestLimiterWithDelay(maxTokens int, refillRate float64, delayMin, delayMax time.Duration) *requestLimiter {
 	return &requestLimiter{
 		tokens:         maxTokens,
 		maxTokens:      maxTokens,
 		refillRate:     refillRate,
 		lastRefillTime: time.Now(),
+		delayMin:       delayMin,
+		delayMax:       delayMax,
 	}
 }
 
-// getToken 获取一个请求令牌，如果没有可用令牌则等待
+// getToken 获取一个请求令牌；桶空时预支一个令牌，返回调用方需要等待的时长
 func (r *requestLimiter) getToken() time.Duration {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
@@ -60,32 +77,31 @@ func (r *requestLimiter) getToken() time.Duration {
 	elapsedTime := now.Sub(r.lastRefillTime).Seconds()
 	newTokens := int(elapsedTime * r.refillRate)
 
-	if newTokens > 0 {
-		// 填充令牌，但不超过最大值
-		r.tokens = min(r.tokens+newTokens, r.maxTokens)
+	if r.tokens+newTokens >= r.maxTokens {
+		// 桶满：丢弃零头
+		r.tokens = r.maxTokens
 		r.lastRefillTime = now
+	} else if newTokens > 0 {
+		r.tokens += newTokens
+		// 只推进已折算成整数令牌的那段时间，保留不足一个令牌的零头
+		r.lastRefillTime = r.lastRefillTime.Add(time.Duration(float64(newTokens) / r.refillRate * float64(time.Second)))
 	}
 
-	// 如果没有令牌，计算等待时间
-	if r.tokens <= 0 {
-		// 计算需要等待多久才能获得一个令牌
-		waitTime := time.Duration((1.0 / r.refillRate) * float64(time.Second))
-		return waitTime
-	}
-
-	// 消耗一个令牌
+	// 不管桶里有没有令牌都先扣一个：扣成负数表示已预支，后到者排在更后面
 	r.tokens--
-	// 添加小的随机抖动，使请求不那么规律
-	jitter := time.Duration(rand.Float64() * 200 * float64(time.Millisecond))
-	return jitter
-}
-
-// min 返回两个整数中的较小值
-func min(a, b int) int {
-	if a < b {
-		return a
+	// 在令牌桶节奏之上叠加随机延迟，使请求间隔落在 [delayMin, delayMax) 且不可预测
+	jitter := r.delayMin
+	if r.delayMax > r.delayMin {
+		jitter += time.Duration(rand.Float64() * float64(r.delayMax-r.delayMin))
 	}
-	return b
+
+	// 已预支：第 n 个预支者要等到第 n 个新令牌产生的时刻
+	if r.tokens < 0 {
+		due := r.lastRefillTime.Add(time.Duration(float64(-r.tokens) / r.refillRate * float64(time.Second)))
+		return due.Sub(now) + jitter
+	}
+
+	return jitter
 }
 
 // 全局请求控制相关变量
@@ -105,17 +121,23 @@ func waitForNextRequest() {
 
 	// 如果在冷却期，检查是否已经过了冷却时间
 	if antispiderCooldown {
-		if time.Since(lastRequestTime) > cooldownTime*time.Second {
+		if time.Since(lastRequestTime) > time.Duration(cooldownTime)*time.Second {
 			antispiderCooldown = false
 			consecutiveFailures = 0
 			antispiderMutex.Unlock()
 		} else {
 			// 仍在冷却期，需要额外等待
-			waitTime := cooldownTime*time.Second - time.Since(lastRequestTime)
+			waitTime := time.Duration(cooldownTime)*time.Second - time.Since(lastRequestTime)
 			antispiderMutex.Unlock()
 			fmt.Printf("处于反爬虫冷却期，等待 %.1f 秒...\n", waitTime.Seconds())
 			time.Sleep(waitTime)
-			return
+			// 冷却已结束，先清除标记再去拿令牌：
+			// 若带着标记睡醒直接放行，这批请求会绕过令牌桶集中发出，
+			// 而它们更新 lastRequestTime 后，后续进入者又会被重新判入冷却
+			antispiderMutex.Lock()
+			antispiderCooldown = false
+			consecutiveFailures = 0
+			antispiderMutex.Unlock()
 		}
 	} else {
 		antispiderMutex.Unlock()
@@ -138,12 +160,15 @@ func recordRequestFailure(err error) {
 	antispiderMutex.Lock()
 	defer antispiderMutex.Unlock()
 
-	// 检查错误是否可能是反爬虫引起的
-	if strings.Contains(err.Error(), "403") ||
-		strings.Contains(err.Error(), "forbidden") ||
-		strings.Contains(err.Error(), "too many requests") ||
-		strings.Contains(err.Error(), "429") {
-		// 直接进入冷却期
+	// 账号/权限类业务错误（如 user no legal）靠重试和冷却都无法恢复，不计入连续失败
+	var be *BusinessError
+	if errors.As(err, &be) {
+		return
+	}
+
+	// HTTP 403/429 视为触发了反爬/限流，直接进入冷却期
+	var se *HTTPStatusError
+	if errors.As(err, &se) && se.antiSpider() {
 		fmt.Println("检测到可能的反爬虫限制，进入冷却期")
 		consecutiveFailures = maxConsecutiveFailures
 		antispiderCooldown = true
@@ -151,7 +176,7 @@ func recordRequestFailure(err error) {
 		return
 	}
 
-	// 增加连续失败计数
+	// 其余错误（传输失败、解析失败、页面数据为空等）累计连续失败次数
 	consecutiveFailures++
 
 	// 如果连续失败次数超过阈值，启动冷却期
@@ -172,12 +197,14 @@ func recordRequestSuccess() {
 }
 
 // 使用 BadgerDB 实现缓存相关函数
-func getEbookPageCacheKey(enid, chapterID string) string {
-	return fmt.Sprintf("%s%s:%s", ebookPageCachePrefix, enid, chapterID)
+// 缓存键带版式尺寸：不同布局的分页结果不同，换版式后旧键自然过期（TTL 24h），不会混用
+func getEbookPageCacheKey(enid, chapterID string, layout EbookPageLayout) string {
+	l := layout.withDefaults()
+	return fmt.Sprintf("%s%s:%s:%dx%d@f%d", ebookPageCachePrefix, enid, chapterID, l.Width, l.Height, l.FontSize)
 }
 
 // LoadFromCache 从缓存加载页面数据
-func LoadFromCache(enid, chapterID string) ([]string, bool) {
+func LoadFromCache(enid, chapterID string, layout EbookPageLayout) ([]string, bool) {
 	// 获取 BadgerDB 实例
 	db, err := utils.GetBadgerDB(utils.GetDefaultBadgerDBPath())
 	if err != nil {
@@ -185,7 +212,7 @@ func LoadFromCache(enid, chapterID string) ([]string, bool) {
 	}
 
 	var pages []string
-	cacheKey := getEbookPageCacheKey(enid, chapterID)
+	cacheKey := getEbookPageCacheKey(enid, chapterID, layout)
 
 	err = db.Get(cacheKey, &pages)
 	if err != nil {
@@ -196,14 +223,14 @@ func LoadFromCache(enid, chapterID string) ([]string, bool) {
 }
 
 // SaveToCache 保存页面数据到缓存
-func SaveToCache(enid, chapterID string, pages []string) error {
+func SaveToCache(enid, chapterID string, layout EbookPageLayout, pages []string) error {
 	// 获取 BadgerDB 实例
 	db, err := utils.GetBadgerDB(utils.GetDefaultBadgerDBPath())
 	if err != nil {
 		return err
 	}
 
-	cacheKey := getEbookPageCacheKey(enid, chapterID)
+	cacheKey := getEbookPageCacheKey(enid, chapterID, layout)
 	return db.SetWithTTL(cacheKey, pages, ebookPageCacheTTL)
 }
 
@@ -240,22 +267,22 @@ func withRetry[T any](operation func() (T, error), chapterID string) (result T, 
 			return result, nil
 		}
 
-		// 检查错误是否是反爬虫相关
-		isAntiSpider := strings.Contains(err.Error(), "反爬虫") ||
-			strings.Contains(err.Error(), "403") ||
-			strings.Contains(err.Error(), "429") ||
-			strings.Contains(err.Error(), "too many requests") ||
-			strings.Contains(err.Error(), "forbidden")
+		// 重试无法恢复的错误（账号无权访问、HTTP 400/401/403/404/496）直接返回
+		if isPermanentError(err) {
+			hintAccountError(err)
+			fmt.Printf("章节 %s 请求失败（重试无法恢复，不再重试）: %v\n", chapterID, err)
+			return zero, fmt.Errorf("获取章节 %s 失败: %w", chapterID, err)
+		}
 
 		// 打印详细错误信息
 		fmt.Printf("\n尝试 %d/%d 失败，章节 %s:\n", i+1, maxRetries, chapterID)
 		fmt.Printf("错误: %v\n", err)
 
 		if i < maxRetries-1 {
-			// 如果是反爬虫错误，使用更长的退避时间
-			if isAntiSpider {
+			// 429 限流使用更长的退避时间
+			if isRateLimited(err) {
 				backoff = backoff * 3 // 更激进的退避
-				fmt.Printf("检测到可能的反爬虫限制，使用更长的等待时间\n")
+				fmt.Printf("检测到限流（429），使用更长的等待时间\n")
 			}
 
 			fmt.Printf("将在 %v 后重试...\n", backoff)
@@ -265,26 +292,27 @@ func withRetry[T any](operation func() (T, error), chapterID string) (result T, 
 			backoff = backoff * 2
 		} else {
 			fmt.Printf("达到最大重试次数 %d，章节 %s 放弃获取。\n", maxRetries, chapterID)
-
-			// 对于反爬虫错误，建议用户稍后再试
-			if isAntiSpider {
-				fmt.Printf("建议等待一段时间后再尝试下载此章节，以避免触发反爬虫机制。\n")
-			}
 		}
 	}
 
-	return zero, fmt.Errorf("获取章节 %s 失败，错误: %v", chapterID, err)
+	return zero, fmt.Errorf("获取章节 %s 失败: %w", chapterID, err)
 }
 
-// EbookPages 使用默认选项的 EbookPages
+// EbookPages 使用默认大画布布局的 EbookPages
 func (s *Service) EbookPages(chapterID, token string, index, count, offset int) (pages *EbookPage, err error) {
+	return s.EbookPagesSized(chapterID, token, index, count, offset, EbookPageLayout{})
+}
+
+// EbookPagesSized 按指定布局获取页面（layout 零值回落默认大画布）；
+// 限流、退避与默认路径完全一致
+func (s *Service) EbookPagesSized(chapterID, token string, index, count, offset int, layout EbookPageLayout) (pages *EbookPage, err error) {
 	operation := func() (*EbookPage, error) {
 		// 在请求之前检查并等待合适的时间间隔
 		// 使用全局令牌桶限流器来平衡并发请求速率
 		waitForNextRequest()
 
 		// 请求API获取数据
-		body, err := s.reqEbookPages(chapterID, token, index, count, offset)
+		body, err := s.reqEbookPagesSized(chapterID, token, index, count, offset, layout)
 		if err != nil {
 			// 记录请求失败
 			recordRequestFailure(err)
@@ -299,14 +327,16 @@ func (s *Service) EbookPages(chapterID, token string, index, count, offset int) 
 			return nil, err
 		}
 
+		// h.c=0 但 c 为 null 时解出 nil：正常空章节的 c 是空数组，
+		// null 意味着响应异常（如被服务端拦截），按失败处理
+		if p == nil {
+			err := fmt.Errorf("章节 %s 返回的页面数据为空", chapterID)
+			recordRequestFailure(err)
+			return nil, err
+		}
+
 		// 请求成功，记录成功状态
 		recordRequestSuccess()
-
-		// 检查返回的页面数据是否为空
-		if p == nil || len(p.Pages) == 0 {
-			// 如果返回的页面为空，可能是触发了反爬虫
-			recordRequestFailure(fmt.Errorf("返回的页面数据为空，可能触发了反爬虫"))
-		}
 
 		return p, nil
 	}

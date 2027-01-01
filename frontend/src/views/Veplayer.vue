@@ -28,7 +28,7 @@
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
-import { GetVolcPlayAuthToken } from '../../wailsjs/go/backend/App'
+import { GetVolcPlayAuthToken } from '@backend-bindings/app'
 import { userStore } from '../stores/user'
 
 type VePlayerCtor = new (options: Record<string, any>) => {
@@ -294,7 +294,7 @@ onUnmounted(() => {
 .veplayer-container {
   width: 100%;
   height: 100%;
-  border-radius: 12px;
+  border-radius: 4px;
   overflow: hidden;
   background: #000;
 }
@@ -306,7 +306,7 @@ onUnmounted(() => {
   justify-content: center;
   align-items: center;
   background: var(--bg-color);
-  border-radius: 12px;
+  border-radius: 4px;
   z-index: 2;
 }
 
@@ -317,7 +317,7 @@ onUnmounted(() => {
   justify-content: center;
   align-items: center;
   background: var(--bg-color);
-  border-radius: 12px;
+  border-radius: 4px;
   z-index: 3;
 }
 </style>

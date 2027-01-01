@@ -159,15 +159,15 @@ import {
   EbookShelfRemove,
   SetDir,
   GetNavbar
-} from '../../wailsjs/go/backend/App'
-import {services} from '../../wailsjs/go/models'
+} from '@backend-bindings/app'
+import * as services from '@backend-bindings/services/models';
 import EbookInfo from '../components/EbookInfo.vue'
 import DownloadDialog from "../components/DownloadDialog.vue";
 
 import {useAppRouter} from '../composables/useRouter'
 import {userStore} from '../stores/user'
 import {settingStore} from "../stores/setting";
-import {Local} from '../utils/storage'
+import { isUnauthorized } from '../utils/errors'
 
 const store = userStore()
 const setStore = settingStore()
@@ -224,12 +224,10 @@ onMounted(() => {
         })
 
     }).catch((error) => {
-        if (error == '401 Unauthorized') {
-            store.user = null
+        if (isUnauthorized(error)) {
+            store.sessionExpired()
             pushLogin()
         }
-        Local.remove("cookies")
-        Local.remove("userStore")
     })
     
     // Initial load
@@ -468,7 +466,7 @@ const openDownloadDialog = (row: any) => {
         // Ensure directories are set in backend
         SetDir([setStore.getDownloadDir,
             setStore.getFfmpegDirDir,
-            setStore.getWkDir]).then(() => {
+            setStore.getWkDir, setStore.getChromiumPath]).then(() => {
             dialogDownloadVisible.value = true
         }).catch((error) => {
             ElMessage({
@@ -591,7 +589,7 @@ const stripHtml = (html: string) => {
 
 .ebook-card {
   background-color: var(--card-bg);
-  border-radius: 12px;
+  border-radius: 4px;
   overflow: hidden;
   transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
   border: 1px solid var(--border-color);
@@ -602,9 +600,7 @@ const stripHtml = (html: string) => {
 }
 
 .ebook-card:hover {
-  transform: translateY(-4px);
-  box-shadow: var(--shadow-medium);
-  border-color: var(--primary-color-light);
+  border-color: var(--border-strong);
 }
 
 .card-cover {
@@ -621,7 +617,7 @@ const stripHtml = (html: string) => {
 }
 
 .ebook-card:hover .cover-image {
-  transform: scale(1.05);
+  transform: none;
 }
 
 .no-cover {
@@ -707,7 +703,7 @@ const stripHtml = (html: string) => {
   border-radius: 4px;
   font-size: 12px;
   font-weight: 600;
-  box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+  box-shadow: 0 1px 2px rgba(0,0,0,0.12);
 }
 
 .card-overlay {

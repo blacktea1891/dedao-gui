@@ -68,8 +68,8 @@
 import { ref, reactive, onMounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ArrowRight } from '@element-plus/icons-vue'
-import { EbookCommentList } from '../../wailsjs/go/backend/App'
-import { services } from '../../wailsjs/go/models'
+import { EbookCommentList } from '@backend-bindings/app'
+import * as services from '@backend-bindings/services/models';
 import { useRoute, useRouter } from 'vue-router'
 import { userStore } from '../stores/user';
 
@@ -148,7 +148,7 @@ const getTableData = async () => {
   
   loading.value = true
   try {
-    const result = await EbookCommentList(enid.value, page.value, pageSize.value)
+    const result = (await EbookCommentList(enid.value, page.value, pageSize.value))!
     
     if (page.value === 1) {
       // 重置所有列
@@ -293,14 +293,12 @@ const handleStyleNote = (style_note_line: string) => {
 .waterfall-item {
   width: 100%;
   border: none;
-  border-radius: 12px;
+  border-radius: 4px;
   background: var(--card-bg);
-  box-shadow: var(--shadow-soft);
-  transition: all 0.3s ease;
-  
+  transition: border-color 0.2s ease;
+
   &:hover {
-    transform: translateY(-4px);
-    box-shadow: var(--shadow-medium);
+    border-color: var(--border-strong);
   }
   
   :deep(.el-card__header) {

@@ -38,8 +38,8 @@
           <div class="avatar-wrapper">
             <el-avatar :size="40" :src="item.f_part.avatar" />
             <div class="vip-badge" v-if="item.f_part.is_v">
-               <el-icon v-if="item.f_part.is_v==2" color="#ff6b00"><Medal /></el-icon>
-               <el-icon v-if="item.f_part.is_v==3||item.f_part.is_v==4" color="#ff6b00"><Trophy /></el-icon>
+               <el-icon v-if="item.f_part.is_v==2" color="var(--accent-color)"><Medal /></el-icon>
+               <el-icon v-if="item.f_part.is_v==3||item.f_part.is_v==4" color="var(--accent-color)"><Trophy /></el-icon>
             </div>
           </div>
           <div class="user-meta">
@@ -144,8 +144,8 @@
 import { ref, reactive, onMounted, watch, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Connection, Medal, Trophy, Share, ChatDotRound, Star } from '@element-plus/icons-vue'
-import { NotesTimeline, TopicNotesList } from '../../wailsjs/go/backend/App'
-import { services } from '../../wailsjs/go/models'
+import { NotesTimeline, TopicNotesList } from '@backend-bindings/app'
+import * as services from '@backend-bindings/services/models';
 
 const page = ref(0)
 const total = ref(0)

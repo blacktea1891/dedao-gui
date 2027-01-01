@@ -115,9 +115,9 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Download } from '@element-plus/icons-vue'
-import { CancelDownloadTask, ClearDownloadTasks, ListDownloadTasks, PauseDownloadTask, ResumeDownloadTask, RetryDownloadTask } from '../../wailsjs/go/backend/App'
-import { downloadmgr } from '../../wailsjs/go/models'
-import { EventsOff, EventsOn } from '../../wailsjs/runtime/runtime'
+import { CancelDownloadTask, ClearDownloadTasks, ListDownloadTasks, PauseDownloadTask, ResumeDownloadTask, RetryDownloadTask } from '@backend-bindings/app'
+import * as downloadmgr from '@backend-bindings/downloadmgr/models';
+import { Events } from '@wailsio/runtime'
 
 const visible = ref(false)
 const tasks = ref<downloadmgr.DownloadTask[]>([])
@@ -206,6 +206,10 @@ const initPosition = () => {
   position.value = { x: startX, y: startY }
 }
 
+const handleWindowResize = () => {
+  position.value = clampPosition(position.value.x, position.value.y)
+}
+
 const canCancel = (status: string) => ['pending', 'queued', 'running'].includes(String(status))
 const canRetry = (status: string) => ['failed', 'canceled'].includes(String(status))
 const canPause = (status: string) => ['pending', 'queued', 'running'].includes(String(status))
@@ -242,8 +246,8 @@ const bizTypeLabel = (bizType: string) => {
 
 const taskTitle = (task: downloadmgr.DownloadTask) => {
   const title = String(task?.title ?? '').trim()
-  if (title) return title
-  return `${bizTypeLabel(task.bizType)} #${task.bizId}`
+  const name = title || `${bizTypeLabel(task.bizType)} #${task.bizId}`
+  return task.downloadType === 4 ? `${name}（仅元数据）` : name
 }
 
 const updateTaskByEvent = (payload: any) => {
@@ -347,20 +351,22 @@ const handleOpenFromEvent = () => {
 onMounted(async () => {
   initPosition()
   await refresh()
-  EventsOn('download:task:update', updateTaskByEvent)
+  Events.On('download:task:update', updateTaskByEvent)
   timer = window.setInterval(() => {
     refresh()
   }, 3000)
   window.addEventListener('download-task:open', handleOpenFromEvent)
+  window.addEventListener('resize', handleWindowResize)
 })
 
 onUnmounted(() => {
   onDragEnd()
-  EventsOff('download:task:update')
+  Events.Off('download:task:update')
   if (timer) {
     window.clearInterval(timer)
   }
   window.removeEventListener('download-task:open', handleOpenFromEvent)
+  window.removeEventListener('resize', handleWindowResize)
 })
 </script>
 
@@ -374,27 +380,32 @@ onUnmounted(() => {
 
 .task-button {
   width: 52px;
+  min-width: 52px;
   height: 52px;
+  min-height: 52px;
   padding: 0;
-  border-radius: 50%;
+  border-radius: 9999px !important;
   display: flex;
   align-items: center;
   justify-content: center;
   border: none;
-  color: #fff;
-  background: linear-gradient(135deg, #6aa9ff 0%, #3b82f6 48%, #2563eb 100%);
-  box-shadow: 0 10px 24px rgba(37, 99, 235, 0.32), 0 2px 8px rgba(37, 99, 235, 0.24);
-  transition: transform 0.2s ease, box-shadow 0.2s ease, filter 0.2s ease;
+  color: var(--accent-contrast, #fff);
+  background: var(--accent-color);
+  box-shadow: 0 1px 2px rgba(43, 34, 29, 0.25);
+  transition: filter 0.2s ease;
+}
+
+.task-button :deep(span) {
+  width: 100%;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
 }
 
 .task-button:hover {
-  transform: translateY(-1px) scale(1.04);
   filter: brightness(1.05);
-  box-shadow: 0 12px 30px rgba(37, 99, 235, 0.36), 0 3px 10px rgba(37, 99, 235, 0.3);
-}
-
-.task-button:active {
-  transform: translateY(0) scale(0.98);
 }
 
 .task-icon {
@@ -402,19 +413,9 @@ onUnmounted(() => {
 }
 
 .task-button-active {
-  animation: taskPulse 1.8s ease-in-out infinite;
-}
-
-@keyframes taskPulse {
-  0% {
-    box-shadow: 0 10px 24px rgba(37, 99, 235, 0.32), 0 2px 8px rgba(37, 99, 235, 0.24), 0 0 0 0 rgba(59, 130, 246, 0.4);
-  }
-  70% {
-    box-shadow: 0 10px 24px rgba(37, 99, 235, 0.32), 0 2px 8px rgba(37, 99, 235, 0.24), 0 0 0 10px rgba(59, 130, 246, 0);
-  }
-  100% {
-    box-shadow: 0 10px 24px rgba(37, 99, 235, 0.32), 0 2px 8px rgba(37, 99, 235, 0.24), 0 0 0 0 rgba(59, 130, 246, 0);
-  }
+  box-shadow:
+    0 1px 2px rgba(43, 34, 29, 0.25),
+    inset 0 0 0 2px rgba(255, 255, 255, 0.35);
 }
 
 .drawer-header {

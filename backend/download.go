@@ -7,7 +7,7 @@ import (
 	"strconv"
 
 	jsoniter "github.com/json-iterator/go"
-	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/yann0917/dedao-gui/backend/app"
 	"github.com/yann0917/dedao-gui/backend/downloadmgr"
 	"github.com/yann0917/dedao-gui/backend/services"
@@ -16,30 +16,27 @@ import (
 
 func (a *App) OpenDirectoryDialog(title string) (dir string, err error) {
 	home, _ := os.LookupEnv("HOME")
-	dialogOptions := wailsruntime.OpenDialogOptions{
-		DefaultDirectory:           home,
-		Title:                      title,
-		ShowHiddenFiles:            false,
-		CanCreateDirectories:       true,
-		ResolvesAliases:            false,
-		TreatPackagesAsDirectories: false,
-	}
-	dir, err = wailsruntime.OpenDirectoryDialog(a.Ctx, dialogOptions)
+	dir, err = application.Get().Dialog.OpenFile().
+		SetTitle(title).
+		SetDirectory(home).
+		CanChooseDirectories(true).
+		CanChooseFiles(false).
+		CanCreateDirectories(true).
+		ShowHiddenFiles(false).
+		PromptForSingleSelection()
 	app.SetOutputDir(dir)
 	return
 }
 
 func (a *App) OpenFileDialog(title string) (file string, err error) {
 	home, _ := os.LookupEnv("HOME")
-	dialogOptions := wailsruntime.OpenDialogOptions{
-		DefaultDirectory:           home,
-		Title:                      title,
-		ShowHiddenFiles:            false,
-		CanCreateDirectories:       false,
-		ResolvesAliases:            false,
-		TreatPackagesAsDirectories: false,
-	}
-	file, err = wailsruntime.OpenFileDialog(a.Ctx, dialogOptions)
+	file, err = application.Get().Dialog.OpenFile().
+		SetTitle(title).
+		SetDirectory(home).
+		CanChooseDirectories(false).
+		CanChooseFiles(true).
+		ShowHiddenFiles(false).
+		PromptForSingleSelection()
 	return
 }
 
@@ -53,12 +50,18 @@ func (a *App) SetDir(dir []string) (err error) {
 	if len(dir) > 2 {
 		utils.WkToPdfDir = dir[2]
 	}
+	if len(dir) > 3 {
+		if err = validateExecutablePath(dir[3], "PDF 浏览器"); err != nil {
+			return err
+		}
+		utils.ChromiumPath = dir[3]
+	}
 	if len(dir) > 1 {
 		if err = validateExecutablePath(utils.FfmpegDir, "ffmpeg"); err != nil {
 			return err
 		}
 	}
-	if len(dir) > 2 {
+	if len(dir) > 2 && os.Getenv("DEDAO_PDF_ENGINE") == "wkhtmltopdf" {
 		if err = validateExecutablePath(utils.WkToPdfDir, "wkhtmltopdf"); err != nil {
 			return err
 		}
@@ -66,7 +69,7 @@ func (a *App) SetDir(dir []string) (err error) {
 	return nil
 }
 
-func (a *App) CourseDownload(id, aid, dType int, enid string) (err error) {
+func (a *App) CourseDownload(id, aid, dType int, enid string, force bool) (err error) {
 	title := "课程_" + strconv.Itoa(id)
 	if enid != "" {
 		if info, e := app.CourseInfoByEnid(enid); e == nil && info != nil && info.ClassInfo.Name != "" {
@@ -80,12 +83,13 @@ func (a *App) CourseDownload(id, aid, dType int, enid string) (err error) {
 		EnID:         enid,
 		ArticleID:    aid,
 		DownloadType: dType,
+		Force:        force,
 		SaveDir:      app.OutputDir,
 	})
 	return
 }
 
-func (a *App) OdobDownload(id, dType int, data *services.Course) (err error) {
+func (a *App) OdobDownload(id, dType int, data *services.Course, force bool) (err error) {
 	if data == nil {
 		return fmt.Errorf("缺少 odob 下载数据")
 	}
@@ -99,6 +103,7 @@ func (a *App) OdobDownload(id, dType int, data *services.Course) (err error) {
 		Title:        data.Title,
 		EnID:         data.Enid,
 		DownloadType: dType,
+		Force:        force,
 		SaveDir:      app.OutputDir,
 		PayloadJSON:  payload,
 	})

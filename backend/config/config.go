@@ -6,10 +6,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	jsoniter "github.com/json-iterator/go"
 	"github.com/yann0917/dedao-gui/backend/services"
+	"github.com/yann0917/dedao-gui/backend/utils"
 )
 
 const (
@@ -39,8 +41,11 @@ type DedaoUsers []*Dedao
 
 // ConfigsData Configs data
 type ConfigsData struct {
-	AcitveUID      string
-	DownloadPath   string
+	AcitveUID string
+	// ImaClientID ima 开放接口 Client ID（设置项，可为空）
+	ImaClientID string
+	// ImaAPIKey ima 开放接口 API Key（设置项，可为空）
+	ImaAPIKey      string
 	Users          DedaoUsers
 	activeUser     *Dedao
 	configFilePath string
@@ -50,8 +55,10 @@ type ConfigsData struct {
 }
 
 type configJSONExport struct {
-	AcitveUID string
-	Users     DedaoUsers
+	AcitveUID   string
+	ImaClientID string
+	ImaAPIKey   string
+	Users       DedaoUsers
 }
 
 // Init 初始化配置
@@ -122,8 +129,10 @@ func (c *ConfigsData) Save() error {
 
 	// 保存配置的数据
 	conf := configJSONExport{
-		AcitveUID: c.AcitveUID,
-		Users:     c.Users,
+		AcitveUID:   c.AcitveUID,
+		ImaClientID: c.ImaClientID,
+		ImaAPIKey:   c.ImaAPIKey,
+		Users:       c.Users,
 	}
 
 	data, err := jsoniter.MarshalIndent(conf, "", " ")
@@ -183,6 +192,8 @@ func (c *ConfigsData) loadConfigFromFile() error {
 	decoder.Decode(&conf)
 
 	c.AcitveUID = conf.AcitveUID
+	c.ImaClientID = conf.ImaClientID
+	c.ImaAPIKey = conf.ImaAPIKey
 	c.Users = conf.Users
 	return nil
 }
@@ -212,7 +223,19 @@ func (c *ConfigsData) DeleteConfigFile() (err error) {
 	if c.configFilePath == "" {
 		return nil
 	}
+	// 先关闭并重置句柄：句柄残留时同进程内后续 Save() 会经 lazyOpenConfigFile
+	// 早退，把数据写进已删除文件的幽灵 inode，磁盘上不会重新出现
+	c.fileMu.Lock()
+	if c.configFile != nil {
+		_ = c.configFile.Close()
+		c.configFile = nil
+	}
+	c.fileMu.Unlock()
+
 	err = os.Remove(c.configFilePath)
+	if err != nil && os.IsNotExist(err) {
+		err = nil
+	}
 	return
 }
 
@@ -269,6 +292,8 @@ func (c *ConfigsData) SetUser(u *Dedao) (*Dedao, *services.User, error) {
 	}
 	c.Users = append(c.Users, dedao)
 	c.setActiveUser(dedao)
+	// service 在进程启动时构建并缓存了当时的 cookie，登录后必须重建才能带上新 cookie
+	c.service = nil
 	return dedao, user, nil
 }
 
@@ -302,9 +327,75 @@ func (c *ConfigsData) SwitchUser(u *User) error {
 	for _, user := range c.Users {
 		if user.UIDHazy == u.UIDHazy {
 			c.setActiveUser(user)
+			c.service = nil // 重建 service，让后续请求带上新用户的 cookie
 			err := c.Save()
 			return err
 		}
 	}
 	return errors.New("用户不存在")
+}
+
+// ResetActiveUser 登出时清空内存中的账号与 service，避免后续请求仍携带旧 cookie
+func (c *ConfigsData) ResetActiveUser() {
+	c.AcitveUID = ""
+	c.Users = nil
+	c.activeUser = new(Dedao)
+	c.service = nil
+}
+
+// SetImaCredentials 保存 ima 开放接口凭证（设置项，随 config.json 持久化）
+func (c *ConfigsData) SetImaCredentials(clientID, apiKey string) error {
+	c.ImaClientID = clientID
+	c.ImaAPIKey = apiKey
+	return c.Save()
+}
+
+// ImaCredentials 读取 ima 开放接口凭证
+func (c *ConfigsData) ImaCredentials() (clientID, apiKey string) {
+	return c.ImaClientID, c.ImaAPIKey
+}
+
+// ImaSendRecord ima 发送记录（防止重复同步到知识库/笔记）
+type ImaSendRecord struct {
+	Enid     string `json:"enid"`
+	Title    string `json:"title"`
+	Target   string `json:"target"`   // kb-知识库 / note-笔记
+	DestID   string `json:"destId"`   // 知识库 ID；笔记为空
+	DestName string `json:"destName"` // 知识库名称；笔记为「笔记」
+	RefID    string `json:"refId"`    // 知识库 media_id / 笔记 note_id
+	FileName string `json:"fileName"` // 入库文件名（仅 kb）
+	SentAt   int64  `json:"sentAt"`
+}
+
+const imaSendRecordPrefix = "ima_sent"
+
+func imaSendRecordKey(enid, target, destID string) string {
+	return imaSendRecordPrefix + ":" + enid + "|" + target + "|" + destID
+}
+
+// SetImaSendRecord 写入发送成功记录
+func (c *ConfigsData) SetImaSendRecord(record *ImaSendRecord) error {
+	db, err := utils.GetBadgerDB(utils.GetDefaultBadgerDBPath())
+	if err != nil {
+		return err
+	}
+	return db.Set(imaSendRecordKey(recordKeyPart(record.Enid), record.Target, recordKeyPart(record.DestID)), record)
+}
+
+// GetImaSendRecord 查询发送记录，不存在返回 false
+func (c *ConfigsData) GetImaSendRecord(enid, target, destID string) (*ImaSendRecord, bool) {
+	db, err := utils.GetBadgerDB(utils.GetDefaultBadgerDBPath())
+	if err != nil {
+		return nil, false
+	}
+	var record ImaSendRecord
+	if err := db.Get(imaSendRecordKey(recordKeyPart(enid), target, recordKeyPart(destID)), &record); err != nil {
+		return nil, false
+	}
+	return &record, true
+}
+
+// recordKeyPart 记录键中禁用 "|" 分隔符，避免 enid/destID 注入破坏键结构
+func recordKeyPart(part string) string {
+	return strings.ReplaceAll(part, "|", "_")
 }

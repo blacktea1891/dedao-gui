@@ -63,6 +63,7 @@
                             <div class="overlay-actions">
                                 <el-button circle type="primary" :icon="View" @click="handleProd(item.enid)" title="详情" />
                                 <el-button circle type="success" :icon="Download" @click="openDownloadDialog(item)" title="下载" />
+                                <el-button circle type="info" :icon="Promotion" @click="openImaDialog(item)" title="发送到 ima" />
                             </div>
                         </div>
                         
@@ -102,20 +103,30 @@
         :en-id="downloadEnId"
         @close="closeDownloadDialog">
     </download-dialog>
+
+    <ima-send-dialog
+        v-if="imaDialogVisible"
+        :dialog-visible="imaDialogVisible"
+        mode="course"
+        :enid="imaEnid"
+        :title="imaTitle"
+        @close="closeImaDialog">
+    </ima-send-dialog>
 </template>
   
 <script lang="ts" setup>
 import { ref, reactive, onMounted, computed } from 'vue'
 import { ElMessage } from 'element-plus'
-import { ArrowLeft, View, Download, Picture, Folder } from '@element-plus/icons-vue'
-import {CourseList, CourseCategory, CourseGroupList, SetDir, GetNavbar} from '../../wailsjs/go/backend/App'
-import { services } from '../../wailsjs/go/models'
+import { ArrowLeft, View, Download, Picture, Folder, Promotion } from '@element-plus/icons-vue'
+import {CourseList, CourseCategory, CourseGroupList, SetDir, GetNavbar} from '@backend-bindings/app'
+import * as services from '@backend-bindings/services/models';
 import { userStore } from '../stores/user';
 import { settingStore } from '../stores/setting';
 import { useAppRouter } from '../composables/useRouter';
 import CourseInfo from '../components/CourseInfo.vue'
 import DownloadDialog from "../components/DownloadDialog.vue";
-import { Local } from '../utils/storage';
+import ImaSendDialog from "../components/ImaSendDialog.vue";
+import { isUnauthorized } from '../utils/errors';
 
 const store = userStore()
 const setStore = settingStore()
@@ -175,12 +186,10 @@ onMounted(() => {
             }
         })
     }).catch((error) => {
-        if (error == '401 Unauthorized') {
-            store.user = null
+        if (isUnauthorized(error)) {
+            store.sessionExpired()
             pushLogin()
         }
-        Local.remove("cookies")
-        Local.remove("userStore")
     })
 })
 
@@ -322,7 +331,7 @@ const openDownloadDialog = (row: any) => {
     } else {
         SetDir([setStore.getDownloadDir,
             setStore.getFfmpegDirDir,
-            setStore.getWkDir]).then(() => {
+            setStore.getWkDir, setStore.getChromiumPath]).then(() => {
         }).catch((error) => {
             ElMessage({
                 message: error,
@@ -335,6 +344,19 @@ const closeDownloadDialog = () => {
     //   initForm()
     downloadType.value = 1
     dialogDownloadVisible.value = false
+}
+
+const imaDialogVisible = ref(false)
+const imaEnid = ref('')
+const imaTitle = ref('')
+
+const openImaDialog = (row: any) => {
+    imaEnid.value = row.enid
+    imaTitle.value = row.title
+    imaDialogVisible.value = true
+}
+const closeImaDialog = () => {
+    imaDialogVisible.value = false
 }
 </script>
   
@@ -392,26 +414,22 @@ const closeDownloadDialog = () => {
     display: grid;
     grid-template-columns: repeat(5, 1fr);
     gap: 20px;
-    padding: 4px; /* 防止阴影被切 */
 }
 
 .course-card {
-    background: var(--card-bg, #fff);
-    border-radius: 12px;
-    box-shadow: var(--shadow-soft, 0 2px 12px rgba(0, 0, 0, 0.08));
+    background: var(--card-bg);
+    border-radius: 0;
     overflow: hidden;
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: border-color 0.2s ease;
     cursor: pointer;
     position: relative;
-    border: 1px solid var(--border-soft, #ebeef5);
+    border: 1px solid var(--border-soft);
     display: flex;
     flex-direction: column;
 }
 
 .course-card:hover {
-    transform: translateY(-4px);
-    box-shadow: var(--shadow-medium, 0 8px 24px rgba(0, 0, 0, 0.12));
-    border-color: transparent;
+    border-color: var(--border-strong);
 }
 
 .card-cover {
@@ -430,7 +448,7 @@ const closeDownloadDialog = () => {
 }
 
 .course-card:hover .card-cover .el-image {
-    transform: scale(1.05);
+    transform: none;
 }
 
 .image-placeholder, .no-cover {
@@ -557,7 +575,7 @@ const closeDownloadDialog = () => {
 }
 
 .meta-progress {
-    color: var(--accent-color, #ff6b00);
+    color: var(--accent-color);
     font-weight: 500;
 }
 
@@ -570,7 +588,7 @@ const closeDownloadDialog = () => {
 
 .progress-fill {
     height: 100%;
-    background: var(--accent-color, #ff6b00);
+    background: var(--accent-color);
     border-radius: 2px;
     transition: width 0.3s ease;
 }

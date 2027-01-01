@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	jsoniter "github.com/json-iterator/go"
-	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/yann0917/dedao-gui/backend/downloader"
 	"github.com/yann0917/dedao-gui/backend/services"
 	"github.com/yann0917/dedao-gui/backend/utils"
@@ -33,18 +33,20 @@ func emitProgress(cb ProgressCallback, p Progress) {
 
 type CourseDownload struct {
 	Ctx          context.Context
-	DownloadType int              // 1:mp3, 2:PDF文档, 3:markdown文档
+	DownloadType int              // 1:mp3及元数据, 2:PDF文档, 3:markdown文档, 4:仅元数据
 	ID           int              // 课程 id
 	AID          int              // 文章 id
 	EnId         string           // 课程 enid
+	Force        bool             // 强制重新下载音频，忽略已有文件
 	ProgressCB   ProgressCallback // 可空；下载任务管理器注入以接收实时进度
 }
 
 type OdobDownload struct {
 	Ctx          context.Context
-	DownloadType int // 1:mp3, 2:PDF文档, 3:markdown文档
+	DownloadType int // 1:mp3及元数据, 2:PDF文档, 3:markdown文档, 4:仅元数据
 	ID           int
 	Data         *services.Course
+	Force        bool             // 强制重新下载音频，忽略已有文件
 	ProgressCB   ProgressCallback // 可空；下载任务管理器注入以接收实时进度
 }
 
@@ -104,7 +106,7 @@ func (d *CourseDownload) Download() error {
 
 	switch d.DownloadType {
 	case 1: // mp3
-		downloadData := extractDownloadData(course, articles, d.AID, 1)
+		downloadData := extractDownloadData(course, articles, d.AID)
 		errs := make([]error, 0)
 
 		path, err := utils.Mkdir(OutputDir, utils.FileName(course.ClassInfo.Name, ""), "MP3")
@@ -112,6 +114,21 @@ func (d *CourseDownload) Download() error {
 			return err
 		}
 
+		progressName := course.ClassInfo.Enid
+		if progressName == "" {
+			progressName = utils.FileName(course.ClassInfo.Name, "")
+		}
+		progress, err := downloader.NewProgressStore(filepath.Dir(path), progressName)
+		if err != nil {
+			return err
+		}
+		for i := range downloadData.Data {
+			downloadData.Data[i].Ctx = d.Ctx
+			downloadData.Data[i].Progress = progress
+			downloadData.Data[i].Force = d.Force
+		}
+
+		completed, skipped, failed := 0, 0, 0
 		total, curr := len(downloadData.Data), 0
 		for _, datum := range downloadData.Data {
 			if err := checkCanceled(d.Ctx); err != nil {
@@ -126,25 +143,44 @@ func (d *CourseDownload) Download() error {
 				progress.Pct = curr * 100 / progress.Total
 			}
 			progress.Value = datum.Title
-			runtime.EventsEmit(d.Ctx, "courseDownload", progress)
+			application.Get().Event.Emit("courseDownload", progress)
 			emitProgress(d.ProgressCB, progress)
 			if !datum.IsCanDL {
 				continue
 			}
 			stream := datum.Enid
-			if err := downloader.Download(datum, stream, path); err != nil {
+			wasSkipped, err := downloader.Download(datum, stream, path)
+			if err != nil {
+				failed++
 				errs = append(errs, err)
+				continue
+			}
+			if wasSkipped {
+				skipped++
+			} else {
+				completed++
 			}
 		}
-		if len(errs) > 0 {
-			return errs[0]
+		album, tracks := courseMetadata(course, articles, d.AID)
+		if err := exportAudioMetadata(d.Ctx, path, album, tracks); err != nil {
+			errs = append(errs, err)
 		}
+		if len(errs) > 0 {
+			return fmt.Errorf("有 %d 个内容下载失败（完成 %d，跳过 %d），首个错误: %w", failed, completed, skipped, errs[0])
+		}
+	case DownloadMetadata:
+		path, err := utils.Mkdir(OutputDir, utils.FileName(course.ClassInfo.Name, ""), "MP3")
+		if err != nil {
+			return err
+		}
+		album, tracks := courseMetadata(course, articles, d.AID)
+		return exportAudioMetadata(d.Ctx, path, album, tracks)
 	case 2:
 		if err := checkCanceled(d.Ctx); err != nil {
 			return err
 		}
 		// 下载 PDF
-		downloadData := extractDownloadData(course, articles, d.AID, 2)
+		downloadData := extractDownloadData(course, articles, d.AID)
 
 		path, err := utils.Mkdir(OutputDir, utils.FileName(course.ClassInfo.Name, ""), "PDF")
 		if err != nil {
@@ -171,6 +207,9 @@ func (d *OdobDownload) Download() error {
 	if err := checkCanceled(d.Ctx); err != nil {
 		return err
 	}
+	if d.Data == nil {
+		return fmt.Errorf("缺少听书下载数据")
+	}
 	fileName := "每天听本书"
 	switch d.DownloadType {
 	case 1:
@@ -178,12 +217,32 @@ func (d *OdobDownload) Download() error {
 			Title: fileName,
 		}
 		downloadData.Type = "audio"
-		downloadData.Data = extOdobDownloadData(d.Data)
-		errors := make([]error, 0)
-		path, err := utils.Mkdir(OutputDir, utils.FileName(fileName, ""), "MP3")
+		data, err := extOdobDownloadData(d.Data)
 		if err != nil {
 			return err
 		}
+		downloadData.Data = data
+		errors := make([]error, 0)
+		path, err := odobAudioDir(OutputDir, d.Data)
+		if err != nil {
+			return err
+		}
+
+		progressName := d.Data.Enid
+		if progressName == "" {
+			progressName = utils.FileName(d.Data.Title, "")
+		}
+		progressStore, err := downloader.NewProgressStore(filepath.Dir(path), progressName)
+		if err != nil {
+			return err
+		}
+		for i := range downloadData.Data {
+			downloadData.Data[i].Ctx = d.Ctx
+			downloadData.Data[i].Progress = progressStore
+			downloadData.Data[i].Force = d.Force
+		}
+
+		completed, skipped, failed := 0, 0, 0
 		total, curr := len(downloadData.Data), 0
 		for _, datum := range downloadData.Data {
 			if err := checkCanceled(d.Ctx); err != nil {
@@ -198,19 +257,38 @@ func (d *OdobDownload) Download() error {
 				progress.Pct = curr * 100 / progress.Total
 			}
 			progress.Value = datum.Title + ".mp3"
-			runtime.EventsEmit(d.Ctx, "odobDownload", progress)
+			application.Get().Event.Emit("odobDownload", progress)
 			emitProgress(d.ProgressCB, progress)
 			if !datum.IsCanDL {
 				continue
 			}
 			stream := datum.Enid
-			if err := downloader.Download(datum, stream, path); err != nil {
+			wasSkipped, err := downloader.Download(datum, stream, path)
+			if err != nil {
+				failed++
 				errors = append(errors, err)
+				continue
+			}
+			if wasSkipped {
+				skipped++
+			} else {
+				completed++
 			}
 		}
-		if len(errors) > 0 {
-			return errors[0]
+		album, tracks := odobMetadata(d.Data)
+		if err := exportAudioMetadata(d.Ctx, path, album, tracks); err != nil {
+			errors = append(errors, err)
 		}
+		if len(errors) > 0 {
+			return fmt.Errorf("有 %d 个内容下载失败（完成 %d，跳过 %d），首个错误: %w", failed, completed, skipped, errors[0])
+		}
+	case DownloadMetadata:
+		path, err := odobAudioDir(OutputDir, d.Data)
+		if err != nil {
+			return err
+		}
+		album, tracks := odobMetadata(d.Data)
+		return exportAudioMetadata(d.Ctx, path, album, tracks)
 	case 2:
 		if err := checkCanceled(d.Ctx); err != nil {
 			return err
@@ -237,7 +315,7 @@ func (d *OdobDownload) Download() error {
 		progress.Current = 100
 		progress.Pct = 100 * 100 / progress.Total
 		progress.Value = d.Data.Title + ".pdf"
-		runtime.EventsEmit(d.Ctx, "odobDownload", progress)
+		application.Get().Event.Emit("odobDownload", progress)
 		emitProgress(d.ProgressCB, progress)
 		return utils.Md2Pdf(path, d.Data.Title, []byte(res))
 	case 3:
@@ -255,7 +333,7 @@ func (d *OdobDownload) Download() error {
 		progress.Current = 100
 		progress.Pct = 100 * 100 / progress.Total
 		progress.Value = d.Data.Title + ".md"
-		runtime.EventsEmit(d.Ctx, "odobDownload", progress)
+		application.Get().Event.Emit("odobDownload", progress)
 		emitProgress(d.ProgressCB, progress)
 		if err := DownloadOdobMarkdown(d.Data, path, d.Ctx); err != nil {
 			return err
@@ -298,7 +376,7 @@ func (d *EBookDownload) Download() error {
 	var progress Progress
 	progress.Pct = 100
 	progress.Value = "正在生成" + dType[d.DownloadType] + "文件"
-	runtime.EventsEmit(d.Ctx, "ebookDownload", progress)
+	application.Get().Event.Emit("ebookDownload", progress)
 	emitProgress(d.ProgressCB, progress)
 	switch d.DownloadType {
 	case 1:
@@ -330,15 +408,21 @@ func (d *EBookDownload) Download() error {
 		if err = utils.Svg2Epub(OutputDir, title, svgContent, opts); err != nil {
 			return err
 		}
+	}
 
-		return err
+	// 各格式成功生成后清掉本书的页面缓存：内容已写入输出文件，留着只占磁盘。
+	// 失败路径在 switch 内已 return err，走到这里即成功
+	if d.DownloadType >= 1 && d.DownloadType <= 3 {
+		if clearErr := services.ClearBookCache(detail.Enid); clearErr != nil {
+			fmt.Printf("Warning: Failed to clear book cache: %v\n", clearErr)
+		}
 	}
 
 	return nil
 }
 
 // 生成下载数据
-func extractDownloadData(course *services.CourseInfo, articles *services.ArticleList, aid int, flag int) downloader.Data {
+func extractDownloadData(course *services.CourseInfo, articles *services.ArticleList, aid int) downloader.Data {
 
 	downloadData := downloader.Data{
 		Title: course.ClassInfo.Name,
@@ -346,16 +430,15 @@ func extractDownloadData(course *services.CourseInfo, articles *services.Article
 
 	if course.HasAudio() {
 		downloadData.Type = "audio"
-		downloadData.Data = extractCourseDownloadData(articles, aid, flag)
+		downloadData.Data = extractCourseDownloadData(articles, aid)
 	}
 
 	return downloadData
 }
 
 // 生成课程下载数据
-func extractCourseDownloadData(articles *services.ArticleList, aid int, flag int) []downloader.Datum {
+func extractCourseDownloadData(articles *services.ArticleList, aid int) []downloader.Datum {
 	data := downloader.EmptyData
-	audioIds := map[int]string{}
 
 	audioData := make([]*downloader.Datum, 0)
 	for _, article := range articles.List {
@@ -367,8 +450,6 @@ func extractCourseDownloadData(articles *services.ArticleList, aid int, flag int
 		}
 
 		if article.Audio.Mp3PlayURL != "" && len(article.AudioAliasIds) > 0 {
-			audioIds[article.ID] = article.Audio.AliasID
-
 			var urls []downloader.URL
 			key := article.Enid
 			streams := map[string]downloader.Stream{
@@ -393,15 +474,12 @@ func extractCourseDownloadData(articles *services.ArticleList, aid int, flag int
 				OrderNum:  article.OrderNum,
 				Streams:   streams,
 				Type:      "audio",
+				Duration:  article.Audio.Duration,
 			}
 
 			audioData = append(audioData, datum)
 		}
 
-	}
-
-	if flag == 1 {
-		handleStreams(audioData, audioIds)
 	}
 
 	for _, d := range audioData {
@@ -411,14 +489,11 @@ func extractCourseDownloadData(articles *services.ArticleList, aid int, flag int
 }
 
 // extOdobDownloadData 生成 AudioBook 下载数据
-func extOdobDownloadData(info *services.Course) []downloader.Datum {
+func extOdobDownloadData(info *services.Course) ([]downloader.Datum, error) {
 	data := downloader.EmptyData
-	audioIds := map[int]string{}
 
 	audioData := make([]*downloader.Datum, 0)
 	aliasID := info.AudioDetail.AliasID
-
-	audioIds[info.ID] = aliasID
 
 	var urls []downloader.URL
 	key := info.Enid
@@ -435,57 +510,30 @@ func extOdobDownloadData(info *services.Course) []downloader.Datum {
 	}
 	detail, err := getService().AudioDetailAlias(aliasID)
 	if err != nil {
-		return nil
+		return nil, err
+	}
+	audioDuration := info.AudioDetail.Duration
+	if audioDuration == 0 {
+		audioDuration = detail.Duration
 	}
 	datum := &downloader.Datum{
-		ID:      info.ID,
-		Enid:    info.Enid,
-		ClassID: info.ClassID,
-		Title:   info.Title,
-		IsCanDL: isCanDL,
-		M3U8URL: detail.Mp3PlayURL,
-		Streams: streams,
-		Type:    "audio",
+		ID:       info.ID,
+		Enid:     info.Enid,
+		ClassID:  info.ClassID,
+		Title:    info.Title,
+		IsCanDL:  isCanDL,
+		M3U8URL:  detail.Mp3PlayURL,
+		Streams:  streams,
+		Type:     "audio",
+		Duration: audioDuration,
 	}
 
 	audioData = append(audioData, datum)
-	handleStreams(audioData, audioIds)
 
 	for _, d := range audioData {
 		data = append(data, *d)
 	}
-	return data
-}
-
-func handleStreams(audioData []*downloader.Datum, audioIds map[int]string) {
-	wgp := utils.NewWaitGroupPool(10)
-	for _, datum := range audioData {
-		wgp.Add()
-		go func(datum *downloader.Datum, streams map[int]string) {
-			defer func() {
-				wgp.Done()
-			}()
-			if datum.IsCanDL {
-				if urls, err := utils.M3u8URLs(datum.M3U8URL); err == nil {
-					key := datum.Enid
-					stream := datum.Streams[key]
-					for _, url := range urls {
-						stream.URLs = append(stream.URLs, downloader.URL{
-							URL: url,
-							Ext: "ts",
-						})
-					}
-					datum.Streams[key] = stream
-				}
-				for k, v := range datum.Streams {
-					if len(v.URLs) == 0 {
-						delete(datum.Streams, k)
-					}
-				}
-			}
-		}(datum, audioIds)
-	}
-	wgp.Wait()
+	return data, nil
 }
 
 func ContentsToMarkdown(contents []services.Content) (res string) {
@@ -637,7 +685,7 @@ func DownloadPdfCourse(list []downloader.Datum, path string, ctx context.Context
 			progress.Pct = curr * 100 / progress.Total
 		}
 		progress.Value = v.Title
-		runtime.EventsEmit(ctx, "courseDownload", progress)
+		application.Get().Event.Emit("courseDownload", progress)
 		emitProgress(cb, progress)
 		detail, err := ArticleDetail(v.Enid)
 		if err != nil {
@@ -688,7 +736,7 @@ func DownloadMarkdown(list *services.ArticleList, aid int, path string, ctx cont
 			progress.Pct = curr * 100 / progress.Total
 		}
 		progress.Value = v.Title
-		runtime.EventsEmit(ctx, "courseDownload", progress)
+		application.Get().Event.Emit("courseDownload", progress)
 		emitProgress(cb, progress)
 
 		if aid > 0 && v.ID != aid {

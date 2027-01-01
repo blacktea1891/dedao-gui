@@ -68,12 +68,12 @@
 <script lang="ts" setup>
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
-import { CourseList, CourseCategory, CourseDownload } from '../../wailsjs/go/backend/App'
-import { services } from '../../wailsjs/go/models'
+import { CourseList, CourseCategory, CourseDownload } from '@backend-bindings/app'
+import * as services from '@backend-bindings/services/models';
 import { useRouter } from 'vue-router'
 import { userStore } from '../stores/user';
 import Pagination from '../components/Pagination.vue'
-import { Local } from '../utils/storage';
+import { isUnauthorized } from '../utils/errors';
 import { Download as DownloadIcon, User, Picture } from '@element-plus/icons-vue'
 
 const store = userStore()
@@ -103,12 +103,10 @@ onMounted(() => {
             }
         })
     }).catch((error) => {
-        if (error == '401 Unauthorized') {
-            store.user = null
+        if (isUnauthorized(error)) {
+            store.sessionExpired()
             router.push("/user/login")
         }
-        Local.remove("cookies")
-        Local.remove("userStore")
     })
 })
 
@@ -156,7 +154,7 @@ const closeDownloadDialog = () => {
 }
 
 const download = async (id: number, dType: number) => {
-    await CourseDownload(id, 0, dType,'').then((info) => {
+    await CourseDownload(id, 0, dType,'', false).then((info) => {
         console.log(info)
         ElMessage({
             message: '任务已添加到下载队列',
@@ -203,7 +201,7 @@ const download = async (id: number, dType: number) => {
 
 .compass-card {
   background: var(--card-bg);
-  border-radius: 12px;
+  border-radius: 4px;
   box-shadow: var(--shadow-soft);
   transition: all 0.3s ease;
   overflow: hidden;
@@ -214,9 +212,7 @@ const download = async (id: number, dType: number) => {
 }
 
 .compass-card:hover {
-  transform: translateY(-4px);
-  box-shadow: var(--shadow-medium);
-  border-color: var(--primary-color-light);
+  border-color: var(--border-strong);
 }
 
 .card-inner {
@@ -239,7 +235,7 @@ const download = async (id: number, dType: number) => {
 }
 
 .compass-card:hover .card-cover .el-image {
-  transform: scale(1.05);
+  transform: none;
 }
 
 .image-placeholder {
@@ -345,7 +341,7 @@ const download = async (id: number, dType: number) => {
 
 /* Custom Dialog */
 .custom-dialog {
-  border-radius: 12px;
+  border-radius: 4px;
   overflow: hidden;
 }
 

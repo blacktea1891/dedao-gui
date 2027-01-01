@@ -52,15 +52,15 @@
       <div class="banner-wrapper">
         <el-carousel :interval="5000" arrow="hover" height="380px" class="custom-carousel">
           <el-carousel-item v-for="item in initial.homeData.banner" :key="item">
-            <el-image :src="item.img" fit="cover" class="banner-image" @click="BrowserOpenURL(item.url)" />
+            <el-image :src="item.img" fit="cover" class="banner-image" @click="Browser.OpenURL(item.url)" />
           </el-carousel-item>
         </el-carousel>
       </div>
 
       <!-- 右侧用户信息卡片 -->
       <div class="user-card-wrapper">
-        <div class="user-card" :class="!Local.get('cookies') ? 'not-login' : ''">
-          <div v-if="Local.get('cookies')==null" class="login-prompt">
+        <div class="user-card" :class="!store.loggedIn ? 'not-login' : ''">
+          <div v-if="!store.loggedIn" class="login-prompt">
             <div class="login-placeholder">
                <img src="../assets/images/logo-universal.png" alt="Logo" class="login-logo" />
                <p>登录开启学习之旅</p>
@@ -269,17 +269,18 @@ import {
   SunflowerResourceList,
   ArticleList,
   UserInfo,
-} from "../../wailsjs/go/backend/App";
-import { services } from "../../wailsjs/go/models";
-import { BrowserOpenURL } from "../../wailsjs/runtime";
+} from '@backend-bindings/app';
+import * as services from '@backend-bindings/services/models';
+import { Browser } from '@wailsio/runtime';
 import QrLogin from "../components/QrLogin.vue";
 import EbookInfo from "../components/EbookInfo.vue";
 import CourseInfo from "../components/CourseInfo.vue";
 import { useAppRouter } from "../composables/useRouter";
 import { ROUTE_NAMES } from "../router/routes";
-import { Local } from "../utils/storage";
+import { userStore } from "../stores/user";
 
 const { pushByName, replace, pushCourseDetail } = useAppRouter();
+const store = userStore();
 
 const loading = ref(true);
 const page = ref(0);
@@ -621,8 +622,8 @@ const gotoCategory = (item: any, label_id: string) => {
   width: 200px;
   flex-shrink: 0;
   background: var(--card-bg);
-  border-radius: 12px;
-  box-shadow: var(--shadow-soft);
+  border: 1px solid var(--border-soft);
+  border-radius: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -685,9 +686,9 @@ const gotoCategory = (item: any, label_id: string) => {
 
 .banner-wrapper {
   flex: 1;
-  border-radius: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 0;
   overflow: hidden;
-  box-shadow: var(--shadow-medium);
   min-width: 0; /* 防止 Flex 子元素溢出 */
 }
 
@@ -695,11 +696,7 @@ const gotoCategory = (item: any, label_id: string) => {
   width: 100%;
   height: 100%;
   cursor: pointer;
-  transition: transform 0.5s ease;
-}
-
-.banner-image:hover {
-  transform: scale(1.02);
+  display: block;
 }
 
 .user-card-wrapper {
@@ -710,8 +707,8 @@ const gotoCategory = (item: any, label_id: string) => {
 .user-card {
   height: 100%;
   background: var(--card-bg);
-  border-radius: 12px;
-  box-shadow: var(--shadow-soft);
+  border: 1px solid var(--border-soft);
+  border-radius: 0;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -722,7 +719,7 @@ const gotoCategory = (item: any, label_id: string) => {
 }
 
 .user-card.not-login {
-  background: linear-gradient(135deg, var(--card-bg) 0%, var(--fill-color-light) 100%);
+  background: var(--card-bg);
 }
 
 .login-placeholder {
@@ -733,7 +730,7 @@ const gotoCategory = (item: any, label_id: string) => {
   width: 64px;
   height: 64px;
   margin-bottom: 16px;
-  border-radius: 12px;
+  border-radius: 4px;
 }
 
 .login-placeholder p {
@@ -763,13 +760,12 @@ const gotoCategory = (item: any, label_id: string) => {
 }
 
 .user-avatar {
-  border: 4px solid var(--fill-color-light);
+  border: 1px solid var(--border-soft);
   cursor: pointer;
-  transition: transform 0.3s ease;
+  transition: border-color 0.2s ease;
 }
 
 .user-avatar:hover {
-  transform: scale(1.05);
   border-color: var(--accent-color);
 }
 
@@ -784,9 +780,9 @@ const gotoCategory = (item: any, label_id: string) => {
   display: flex;
   justify-content: space-around;
   align-items: center;
-  background: var(--fill-color-light);
-  border-radius: 8px;
-  padding: 16px 8px;
+  border-top: 1px solid var(--border-soft);
+  border-bottom: 1px solid var(--border-soft);
+  padding: 14px 8px;
   margin-bottom: 10px;
 }
 
@@ -847,9 +843,22 @@ const gotoCategory = (item: any, label_id: string) => {
 }
 
 .module-title {
-  font-size: 24px;
+  position: relative;
+  padding-left: 12px;
+  font-size: 18px;
   color: var(--text-primary);
   margin: 0;
+}
+
+.module-title::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 1em;
+  background: var(--accent-color);
 }
 
 .module-desc {
@@ -872,7 +881,7 @@ const gotoCategory = (item: any, label_id: string) => {
   color: var(--text-secondary);
   cursor: pointer;
   padding: 4px 12px;
-  border-radius: 16px;
+  border-radius: 4px;
   background: var(--fill-color);
   transition: all 0.2s ease;
   white-space: nowrap;
@@ -908,18 +917,17 @@ const gotoCategory = (item: any, label_id: string) => {
 
 .content-card {
   background: var(--card-bg);
-  border-radius: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 0;
   overflow: hidden;
-  box-shadow: var(--shadow-soft);
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: border-color 0.2s ease;
   cursor: pointer;
   display: flex;
   flex-direction: column;
 }
 
 .content-card:hover {
-  transform: translateY(-4px);
-  box-shadow: var(--shadow-medium);
+  border-color: var(--border-strong);
 }
 
 .card-cover {
@@ -937,7 +945,7 @@ const gotoCategory = (item: any, label_id: string) => {
 }
 
 .content-card:hover .card-cover img {
-  transform: scale(1.05);
+  transform: none;
 }
 
 .play-overlay {
@@ -980,13 +988,11 @@ const gotoCategory = (item: any, label_id: string) => {
   width: auto;
   height: 100%;
   max-width: 100%;
-  box-shadow: 0 4px 8px rgba(0,0,0,0.15);
-  transition: transform 0.3s ease;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
 }
 
 .content-card:hover .ebook-cover {
-  transform: translateY(-4px) scale(1.02);
-  box-shadow: 0 8px 16px rgba(0,0,0,0.2);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
 }
 
 .card-info {
@@ -1057,8 +1063,6 @@ const gotoCategory = (item: any, label_id: string) => {
     background-color: var(--fill-color-light);
     border-color: var(--accent-color);
     color: var(--accent-color);
-    transform: translateY(-2px);
-    box-shadow: var(--shadow-soft);
 }
 
 /* Responsive adjustments */

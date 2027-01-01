@@ -15,7 +15,7 @@
 import { ref, reactive, onMounted, watch } from 'vue'
 import 'element-plus/es/components/message/style/css'
 import { ElMessage } from 'element-plus'
-import { ArticleDetail } from '../../wailsjs/go/backend/App'
+import { ArticleDetail } from '@backend-bindings/app'
 import { useRoute } from 'vue-router'
 import { ROUTE_NAMES } from '../router/routes'
 
@@ -113,7 +113,7 @@ const articleDetail = async (aType: number, enid: string) => {
     line-height: 1.8;
     background: var(--card-bg);
     padding: 32px;
-    border-radius: 12px;
+    border-radius: 4px;
     box-shadow: var(--shadow-soft);
     margin-top: 20px;
     max-width: 900px; /* Improve readability */

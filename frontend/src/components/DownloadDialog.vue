@@ -13,7 +13,7 @@
                 <div class="section-label">选择导出格式</div>
                 <div class="format-options">
                     <div 
-                        v-for="item in props.downloadTypeOptions" 
+                        v-for="item in formatOptions"
                         :key="item.value" 
                         class="format-option"
                         :class="downloadType === item.value ? 'active' : ''"
@@ -24,6 +24,18 @@
                     </div>
                 </div>
             </div>
+
+            <p v-if="supportsAudioMetadata" class="metadata-hint">
+                {{ downloadType === 4
+                    ? '仅生成 NFO、封面，并为已有 MP3 补写标签；不下载音频。补写标签需要 ffmpeg。'
+                    : 'MP3 下载会同时保存 NFO、封面及内嵌音频标签，可导入 Jellyfin 音乐库或有声书库。' }}
+            </p>
+
+            <el-checkbox
+                v-if="supportsResume"
+                v-model="forceRedownload"
+                class="force-option"
+            >强制重新下载（默认跳过已下载且完整的音频）</el-checkbox>
 
             <div class="download-status">
                 <div class="status-header">
@@ -44,8 +56,8 @@
 </template>
 
 <script lang="ts" setup>
-import {onMounted, ref, PropType} from "vue";
-import {EbookDownload, CourseDownload, OdobDownload} from "../../wailsjs/go/backend/App";
+import {computed, onMounted, ref, PropType} from "vue";
+import {EbookDownload, CourseDownload, OdobDownload} from '@backend-bindings/app';
 import {ElMessage} from "element-plus";
 import { Check } from '@element-plus/icons-vue'
 
@@ -54,6 +66,7 @@ const isDownloading = ref(false)
 
 const dialogVisible = ref(false)
 const downloadType = ref(1)
+const forceRedownload = ref(false)
 
 const props = defineProps({
     downloadId:{
@@ -90,6 +103,13 @@ const props = defineProps({
 });
 const emits = defineEmits(["close"]);
 
+const supportsAudioMetadata = computed(() => props.prodType === 66 || props.prodType === 3)
+// 断点续传只作用于音频下载（类型 1）
+const supportsResume = computed(() => supportsAudioMetadata.value && downloadType.value === 1)
+const formatOptions = computed(() => supportsAudioMetadata.value
+    ? [...props.downloadTypeOptions, { value: 4, label: '仅元数据' }]
+    : props.downloadTypeOptions)
+
 onMounted(() => {
     openDialog();
 });
@@ -104,6 +124,7 @@ const openDialog = () => {
 
 const closeDialog = () => {
     content.value = '任务将提交到下载队列，可在“下载任务”中查看进度'
+    forceRedownload.value = false
     emits("close")
 }
 
@@ -117,10 +138,10 @@ const download = async () => {
                 await EbookDownload(props.downloadId, downloadType.value, props.enId)
                 break;
             case 66: // Course
-                await CourseDownload(props.downloadId, props.articleId, downloadType.value, props.enId)
+                await CourseDownload(props.downloadId, props.articleId, downloadType.value, props.enId, forceRedownload.value)
                 break;
             case 3: // Odob
-                await OdobDownload(props.downloadId, downloadType.value, props.downloadData as any)
+                await OdobDownload(props.downloadId, downloadType.value, props.downloadData as any, forceRedownload.value)
                 break;
         }
         ElMessage({
@@ -162,6 +183,16 @@ const download = async () => {
     gap: 12px;
 }
 
+.metadata-hint {
+    color: var(--text-secondary, #606266);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.force-option {
+    margin-top: 12px;
+}
+
 .format-option {
     position: relative;
     display: flex;
@@ -169,7 +200,7 @@ const download = async () => {
     justify-content: center;
     height: 40px;
     border: 1px solid var(--border-color, #dcdfe6);
-    border-radius: 8px;
+    border-radius: 4px;
     cursor: pointer;
     transition: all 0.2s;
     background-color: var(--fill-color-light, #f5f7fa);
@@ -184,9 +215,9 @@ const download = async () => {
 }
 
 .format-option.active {
-    border-color: var(--primary-color, #409eff);
-    background-color: var(--primary-color, #409eff);
-    color: white;
+    border-color: var(--accent-color);
+    background-color: var(--accent-color);
+    color: var(--accent-contrast, #fff);
     font-weight: 500;
 }
 
@@ -201,7 +232,7 @@ const download = async () => {
     margin-top: 20px;
     background: var(--fill-color-lighter, #fafafa);
     padding: 16px;
-    border-radius: 8px;
+    border-radius: 4px;
     border: 1px solid var(--border-color-lighter, #ebeef5);
 }
 

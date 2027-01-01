@@ -2,7 +2,7 @@ import { createRouter, createWebHashHistory } from "vue-router";
 import { Store } from "pinia";
 import {userStore} from "../stores/user"
 // import { ref, reactive, onMounted } from 'vue'
-// import { CourseCategory } from '../../wailsjs/go/backend/App'
+// import { CourseCategory } from '@backend-bindings/app'
 
 
 // const category = () => {
@@ -109,6 +109,14 @@ const router = createRouter({
                     component: () => import("../views/EbookComment.vue"),
                     meta: {
                         name: "书评", hideMenu:true,requiresAuth:false
+                    },
+                },
+                {
+                    path: 'records',
+                    name: "studyRecord",
+                    component: () => import("../views/StudyRecord.vue"),
+                    meta: {
+                        name: "学习记录", requiresAuth:true
                     },
                 }
             ],
