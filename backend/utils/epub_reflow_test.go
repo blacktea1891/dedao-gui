@@ -11,6 +11,8 @@ func TestEpubReflow(t *testing.T) {
 	t.Run("ScreenBoundaryAndNotes", checkScreenBoundaryAndNotes)
 	t.Run("MixedTypography", checkMixedTypography)
 	t.Run("SmallPrint", checkSmallPrint)
+	t.Run("ByteOffsets", checkByteOffsets)
+	t.Run("MultiRowOverlap", checkMultiRowOverlap)
 	last := HtmlEle{Name: "text", X: "888", Width: "16"}
 	if wrappedNoteX(last, "90") != "904" || wrappedNoteX(last, "906") != "906" {
 		t.Fatal("misplaced wrapped annotation")
@@ -156,5 +158,67 @@ func checkSmallPrint(t *testing.T) {
 	pages[0].lineContent[10][1].Newline = true
 	if render().Find("p").Length() != 2 {
 		t.Fatal("explicit line break lost")
+	}
+}
+
+func checkByteOffsets(t *testing.T) {
+	glyph := func(y, content, offset string, width int, hard bool) string {
+		s := fixtureScreenText(90, width, "", y, content)
+		s = strings.Replace(s, `offset="0" len="4"`, `offset="`+offset+`" len="3"`, 1)
+		if !hard {
+			s = strings.Replace(s, ` newline="true"`, "", 1)
+		}
+		return s
+	}
+	// Gap of 5 after a full line cannot override a true paragraph end.
+	// Gap of 24 after a full line separates paragraphs even without newline.
+	// Gap of 5 after a short line is a wrap across the screen boundary.
+	sc := &SvgContent{ChapterID: "test.xhtml", Contents: []string{
+		fixtureScreenPage(1000, glyph("10", "甲", "100", 820, true),
+			glyph("42", "乙", "108", 820, false), glyph("74", "丙", "135", 400, false)),
+		fixtureScreenPage(1000, glyph("10", "丁", "143", 200, true)),
+	}}
+	got, _, err := OneByOneHtml(eBookTypeEpub, 1, sc, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(got))
+	if err != nil {
+		t.Fatal(err)
+	}
+	paras := doc.Find("p")
+	if paras.Length() != 3 || paras.Eq(0).Text() != "甲" || paras.Eq(1).Text() != "乙" || paras.Eq(2).Text() != "丙丁" {
+		t.Fatal(got)
+	}
+	normal := HtmlEle{Name: "text", Content: "文", X: "90", Width: "820", Height: "20", Newline: true}
+	script := HtmlEle{Name: "text", IsFn: true, Content: "1"}
+	if !describeEpubLine([]HtmlEle{normal, script}, 1000, 0, 10).hardBreak {
+		t.Fatal("lost newline before annotation")
+	}
+}
+
+func checkMultiRowOverlap(t *testing.T) {
+	row := func(y, s string) string {
+		return fixtureScreenText(90, 200, "", y, s)
+	}
+	sc := &SvgContent{ChapterID: "test.xhtml", Contents: []string{
+		fixtureScreenPage(1000, row("10", "前文"), row("42", "甲行"), row("74", "乙行")),
+		fixtureScreenPage(1000, row("10", "甲行"), row("42", "乙行"), row("74", "后文")),
+	}}
+	got, _, err := OneByOneHtml(eBookTypeEpub, 1, sc, nil, nil)
+	if err != nil || strings.Count(got, "</p>") != 4 || strings.Count(got, "甲行") != 1 ||
+		strings.Count(got, "乙行") != 1 || !strings.Contains(got, "后文") {
+		t.Fatalf("bad page overlap: %v %s", err, got)
+	}
+	line := HtmlEle{Name: "text", Content: "刻意重复的句子", Offset: "10"}
+	other := line
+	other.Offset = "25"
+	if sameEpubRow([]HtmlEle{line}, []HtmlEle{other}, true) {
+		t.Fatal("different byte positions merged")
+	}
+	other = line
+	other.Fn.Href = "#another"
+	if sameEpubRow([]HtmlEle{line}, []HtmlEle{other}, true) {
+		t.Fatal("different note targets merged")
 	}
 }

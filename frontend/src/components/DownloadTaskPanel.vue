@@ -39,11 +39,14 @@
           <el-tag size="small" :type="stats.reason ? 'warning' : 'info'">{{ stats.reason ? '已暂停' : '本机统计' }}</el-tag>
         </div>
         <div class="stats-line">
-          <span>近 1 小时 <b>{{ stats.hour }}</b> 次</span>
+          <span>近 1 小时 <b>{{ stats.hour }}</b> / {{ stats.hourLimit }} 次</span>
           <span>近 24 小时 <b>{{ stats.day }}</b> / {{ stats.limit }} 次</span>
         </div>
-        <el-progress :percentage="Math.min(100, stats.day * 100 / stats.limit)" :show-text="false" :stroke-width="5" />
-        <div class="stats-note">按最近 24 小时滚动统计，包含失败请求，读取缓存不计次数。</div>
+        <div class="stats-line">
+          <el-progress :percentage="Math.min(100, stats.hour * 100 / stats.hourLimit)" :show-text="false" :stroke-width="5" />
+          <el-progress :percentage="Math.min(100, stats.day * 100 / stats.limit)" :show-text="false" :stroke-width="5" />
+        </div>
+        <div class="stats-note">两个时段均滚动统计，任一达到上限即暂停。失败请求计入次数，读取缓存不计入。</div>
         <div v-if="stats.reason" class="ebook-pause" role="status">
           <div>{{ stats.reason }}</div>
           <div v-if="stats.until">最早可操作时间 {{ new Date(stats.until * 1000).toLocaleString() }}</div>
@@ -443,6 +446,12 @@ onUnmounted(() => {
   flex-wrap: wrap;
   gap: 6px;
   justify-content: space-between;
+}
+.stats-line:has(.el-progress) {
+  gap: 24px;
+}
+.stats-line > .el-progress {
+  flex: 1 1 0;
 }
 .stats-note {
   color: var(--el-text-color-secondary);

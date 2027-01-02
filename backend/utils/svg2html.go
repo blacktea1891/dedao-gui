@@ -46,6 +46,7 @@ type HtmlEle struct {
 	AnchorName    string `json:"anchor_name"`
 	AnchorChapter string `json:"anchor_chapter"`
 	TextAlign     string `json:"text_align"` // left; center; right
+	inheritedOffset bool // inherited offsets are for TOC matching only
 }
 
 type EbookToc struct {
@@ -480,9 +481,10 @@ func OneByOneHtml(eType string, index int, svgContent *SvgContent, toc []EbookTo
 		rects := pg.rects
 		keys := pg.keys
 		if eType == eBookTypeEpub && pi > 0 && len(keys) > 0 {
-			prior := pages[pi-1]
-			if n := len(prior.keys); n > 0 && epubPageOverlap(prior.lineContent[prior.keys[n-1]], lineContent[keys[0]]) {
-				keys = keys[1:]
+			keys = keys[epubOverlapCount(pages[pi-1], pg):]
+			if len(keys) == 0 && prev.width > 0 {
+				// An entirely repeated screen must not interrupt a paragraph.
+				prev.page = pi
 			}
 		}
 
@@ -1078,6 +1080,8 @@ func GenLineContentByElement(chapterID string, element *svgparser.Element) (line
 			ele.ID = attr["id"]
 			if _, ok := attr["offset"]; ok {
 				offset = attr["offset"]
+			} else {
+				ele.inheritedOffset = true
 			}
 			ele.Offset = offset
 			ele.Href = parseAttrHref(attr)
@@ -1148,13 +1152,7 @@ func parseAttrNewline(attr map[string]string) bool {
 				}
 			}
 
-			// 检查内容长度，上标通常很短
-			if len, lenOk := attr["len"]; lenOk {
-				lenInt, _ := strconv.ParseFloat(len, 64)
-				if lenInt <= 5 { // 上标通常只有几个字符
-					return false
-				}
-			}
+			// len 表示字节数。单个中文字符通常占 3 字节，不能据此排除正文段尾。
 		}
 		return true
 	}

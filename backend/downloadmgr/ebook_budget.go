@@ -15,7 +15,10 @@ import (
 
 // Local resource budget, shared across books and workers. This is not a
 // service quota. Store only timestamps, never account, book or request data.
-const pageLimit = 500
+const (
+	hourlyPageLimit = 200
+	pageLimit       = 500
+)
 
 type ebookAttempt struct {
 	ID int64
@@ -31,6 +34,7 @@ type ebookHold struct {
 
 type EbookStats struct {
 	Hour       int    `json:"hour"`
+	HourLimit  int    `json:"hourLimit"`
 	Day        int    `json:"day"`
 	Limit      int    `json:"limit"`
 	Reason     string `json:"reason"`
@@ -61,34 +65,42 @@ func (r *Repository) initBudget() error {
 }
 
 func readBudget(db *gorm.DB, now time.Time) (EbookStats, error) {
-	stats := EbookStats{Limit: pageLimit}
+	stats := EbookStats{Limit: pageLimit, HourLimit: hourlyPageLimit}
 	var hold ebookHold
 	if err := db.First(&hold, 1).Error; err != nil {
 		return stats, err
 	}
-	var counts struct {
-		Day    int
-		Hour   int
-		Oldest int64
-	}
-	err := db.Model(&ebookAttempt{}).
-		Select("COUNT(*) AS day, COUNT(CASE WHEN at > ? THEN 1 END) AS hour, COALESCE(MIN(at), 0) AS oldest", now.Add(-time.Hour).Unix()).
-		Where("at > ?", now.Add(-24*time.Hour).Unix()).Scan(&counts).Error
-	if err != nil {
+	// One bounded, newest-first list also handles upgrades with more
+	// than 200 prior requests in the last hour. The 200th newest request
+	// must expire before another one is permitted, not just the oldest.
+	var attempts []int64
+	if err := db.Model(&ebookAttempt{}).Where("at > ?", now.Add(-24*time.Hour).Unix()).
+		Order("at DESC").Pluck("at", &attempts).Error; err != nil {
 		return stats, err
 	}
-	stats.Day, stats.Hour = counts.Day, counts.Hour
+	stats.Day = len(attempts)
+	cutoff := now.Add(-time.Hour).Unix()
+	for _, at := range attempts {
+		if at <= cutoff {
+			break
+		}
+		stats.Hour++
+	}
 	if hold.Code != "" {
 		stats.Confirm, stats.Reason, stats.Until = true, hold.Reason, hold.Until
 	}
-	if stats.Day >= pageLimit {
+	addLimit := func(reason string, until int64) {
 		if stats.Reason != "" {
 			stats.Reason += "。"
 		}
-		stats.Reason += "已达到本机近 24 小时的分页请求上限"
-		if next := counts.Oldest + 86400; next > stats.Until {
-			stats.Until = next
-		}
+		stats.Reason += reason
+		stats.Until = max(stats.Until, until)
+	}
+	if stats.Hour >= hourlyPageLimit {
+		addLimit("已达到本机近 1 小时的分页请求上限", attempts[hourlyPageLimit-1]+3600)
+	}
+	if stats.Day >= pageLimit {
+		addLimit("已达到本机近 24 小时的分页请求上限", attempts[pageLimit-1]+86400)
 	}
 	stats.CanConfirm = stats.Confirm && stats.Until <= now.Unix()
 	return stats, nil

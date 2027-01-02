@@ -85,6 +85,8 @@ type epubLine struct {
 	page                   int
 	y, width, x, end, h    float64
 	hardBreak              bool
+	startByte, endByte     float64
+	hasStart, hasEnd       bool
 	startsSmall, endsSmall bool
 	first, last            byte
 }
@@ -115,6 +117,7 @@ func describeEpubLine(items []HtmlEle, width float64, page int, y float64) epubL
 		}
 		if line.width == 0 {
 			line = epubLine{page: page, y: y, width: width, x: x, h: h}
+			line.startByte, line.hasStart = epubOffset(item)
 			if strings.HasPrefix(item.Content, "　") || strings.HasPrefix(item.Content, "  ") {
 				line.x += width * 0.03
 			}
@@ -127,7 +130,13 @@ func describeEpubLine(items []HtmlEle, width float64, page int, y float64) epubL
 		}
 		line.h = math.Max(line.h, h)
 		line.end = math.Max(line.end, x+w)
-		line.hardBreak = line.hardBreak || item.Newline
+		// Only the last normal glyph carries the block boundary. Trailing
+		// footnotes, scripts and inline icons were skipped above.
+		line.hardBreak = item.Newline
+		offset, ok := epubOffset(item)
+		length, err := strconv.ParseFloat(item.Len, 64)
+		line.hasEnd = ok && err == nil && length > 0 && !math.IsInf(length, 0)
+		line.endByte = offset + length
 	}
 	// 独立粗体行可能是未列入目录的小标题，不能接到前一段或吞掉下一段。
 	if allBold {
@@ -136,9 +145,35 @@ func describeEpubLine(items []HtmlEle, width float64, page int, y float64) epubL
 	return line
 }
 
-// Only compare the last and first rows of adjacent screens. Avoid deleting
-// repeated text in the body or distinct lines at known different offsets.
-func epubPageOverlap(a, b []HtmlEle) bool {
+func epubOffset(item HtmlEle) (float64, bool) {
+	if item.inheritedOffset || item.Offset == "" {
+		return 0, false
+	}
+	value, err := strconv.ParseFloat(item.Offset, 64)
+	return value, err == nil && value >= 0 && !math.IsInf(value, 0)
+}
+
+// Match the longest suffix/prefix in reading order: [A,B,C] and [B,C,D]
+// overlap by two rows. Never remove content from the source page maps.
+func epubOverlapCount(prev, cur chapterPage) int {
+	for n := min(len(prev.keys), len(cur.keys)); n > 0; n-- {
+		match := true
+		for k := 0; k < n; k++ {
+			a := prev.lineContent[prev.keys[len(prev.keys)-n+k]]
+			b := cur.lineContent[cur.keys[k]]
+			if !sameEpubRow(a, b, n > 1) {
+				match = false
+				break
+			}
+		}
+		if match {
+			return n
+		}
+	}
+	return 0
+}
+
+func sameEpubRow(a, b []HtmlEle, multi bool) bool {
 	if len(a) == 0 || len(a) != len(b) {
 		return false
 	}
@@ -148,23 +183,30 @@ func epubPageOverlap(a, b []HtmlEle) bool {
 		y := b[i]
 		if x.Name != y.Name || x.Content != y.Content || x.Alt != y.Alt ||
 			x.Style != y.Style || x.ID != y.ID || x.AnchorName != y.AnchorName ||
-			x.AnchorChapter != y.AnchorChapter || x.IsBold != y.IsBold || x.IsItalic != y.IsItalic {
+			x.AnchorChapter != y.AnchorChapter || x.IsBold != y.IsBold || x.IsItalic != y.IsItalic ||
+			x.IsFn != y.IsFn || x.IsSub != y.IsSub || x.Fn.Href != y.Fn.Href || x.Href != y.Href {
 			return false
 		}
 		if x.Name == "image" && (x.Alt == "" || x.Class != y.Class) {
 			return false
 		}
-		if x.Offset != "" && y.Offset != "" && x.Offset != "0" && y.Offset != "0" {
-			if x.Offset != y.Offset {
+		left, okLeft := epubOffset(x)
+		right, okRight := epubOffset(y)
+		if okLeft && okRight {
+			if left != right {
 				return false
 			}
-			sameOffset = true
+			sameOffset = sameOffset || left > 0
 		}
 		text.WriteString(x.Content)
 	}
 	n := len([]rune(strings.TrimSpace(text.String())))
-	return n >= 6 || (sameOffset && n > 0)
+	return n > 0 && (multi || n >= 6 || sameOffset)
 }
+
+// dedao-dl 28b8e41: observed byte gaps are 5 on wraps and >=24 on
+// separate paragraphs. The layout check remains a fallback for older SVG.
+const wrapGapContinuationMax = 12
 
 func (a epubLine) continues(b epubLine) bool {
 	smallWrap := a.endsSmall && b.startsSmall
@@ -176,15 +218,19 @@ func (a epubLine) continues(b epubLine) bool {
 	if b.x < 0 || b.x > b.width*0.105 || a.x > a.width*0.19 || a.x+3 < b.x {
 		return false
 	}
+	if b.page != a.page+1 && !(b.page == a.page && b.y > a.y && b.y-a.y <= a.h*2.3) {
+		return false
+	}
+	// Offsets that reset across screens or are absent cannot prove a wrap.
+	if a.hasEnd && b.hasStart && b.startByte >= a.endByte {
+		return b.startByte-a.endByte <= wrapGapContinuationMax
+	}
 	slack := math.Max(a.width*0.035, a.h)
 	if smallWrap && asciiLetter(b.first) {
 		// A whole Latin word may have moved to the next physical row.
 		slack = math.Max(slack, a.width*0.12)
 	}
-	if a.end < a.width-b.x-slack {
-		return false
-	}
-	return b.page == a.page+1 || (b.page == a.page && b.y > a.y && b.y-a.y <= a.h*2.3)
+	return a.end >= a.width-b.x-slack
 }
 
 func asciiLetter(c byte) bool {

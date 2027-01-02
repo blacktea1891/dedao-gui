@@ -175,3 +175,66 @@ func TestEbookBudget(t *testing.T) {
 		t.Fatal("HTTP date ignored")
 	}
 }
+
+func TestEbookHourlyBudget(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	sqlDB.SetMaxOpenConns(1)
+	if err := db.AutoMigrate(&DownloadTask{}); err != nil {
+		t.Fatal(err)
+	}
+	r := &Repository{db: db}
+	if err := r.initBudget(); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+	seed := func(count int, at time.Time) {
+		rows := make([]ebookAttempt, count)
+		for i := range rows {
+			rows[i].At = at.Unix()
+		}
+		if err := db.CreateInBatches(rows, 100).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed(hourlyPageLimit-1, now.Add(-50*time.Minute))
+	if err := r.reservePage(now); err != nil {
+		t.Fatalf("last allowed request failed: %v", err)
+	}
+	if err := r.reservePage(now); err == nil {
+		t.Fatal("201st request allowed")
+	}
+	// Existing installs may have more than 200 recent attempts.
+	seed(4, now.Add(-55*time.Minute))
+	stats, err := readBudget(db, now)
+	if err != nil || stats.Hour != 204 || stats.HourLimit != 200 || stats.Day != 204 ||
+		stats.Until != now.Add(10*time.Minute).Unix() || stats.Confirm || stats.Reason == "" {
+		t.Fatalf("wrong hourly window: %+v %v", stats, err)
+	}
+	if err := r.reservePage(now.Add(10*time.Minute - time.Second)); err == nil {
+		t.Fatal("early hourly reset")
+	}
+	if err := checkBudget(db, now.Add(10*time.Minute)); err != nil {
+		t.Fatalf("expired requests still counted: %v", err)
+	}
+	seed(pageLimit-204, now.Add(-2*time.Hour))
+	stats, err = readBudget(db, now)
+	if err != nil || stats.Day != pageLimit || stats.Hour < hourlyPageLimit ||
+		stats.Until != now.Add(22*time.Hour).Unix() {
+		t.Fatalf("did not wait for both windows: %+v %v", stats, err)
+	}
+	if err := db.Save(&ebookHold{ID: 1, Code: "EBOOK_LIMITED", Reason: "HTTP 429", Until: now.Add(30*time.Hour).Unix()}).Error; err != nil {
+		t.Fatal(err)
+	}
+	stats, err = readBudget(db, now)
+	if err != nil || stats.Until != now.Add(30*time.Hour).Unix() || stats.CanConfirm {
+		t.Fatalf("server wait shortened: %+v %v", stats, err)
+	}
+}
