@@ -49,6 +49,7 @@ type HtmlToEpub struct {
 	doc          *epubDoc
 	notesFile    string
 	notes        []string
+	review       []noteReview
 }
 
 // 正文使用阅读器的字体及段距，避免把屏幕版式强加给可重排 EPUB。
@@ -85,6 +86,10 @@ func (h *HtmlToEpub) Run() (err error) {
 	}
 
 	h.notes = nil
+	h.review, err = reviewImageNotes(h.HTML)
+	if err != nil {
+		return fmt.Errorf("检查 EPUB 脚注失败: %w", err)
+	}
 	names := make(map[string]bool)
 	for _, chapter := range h.HTML {
 		names[epubChapterFileName(chapter.ChapterID, 0)] = true
@@ -104,6 +109,10 @@ func (h *HtmlToEpub) Run() (err error) {
 	h.finishNotes()
 	if err = h.doc.write(h.Output); err != nil {
 		return fmt.Errorf("cannot write output epub: %s", err)
+	}
+	if reportErr := writeNoteReport(h.Output, h.Title, h.review); reportErr != nil {
+		// The EPUB was saved successfully. Do not retry a download for a sidecar error.
+		log.Printf("EPUB 已保存，脚注核对清单写入失败: %v", reportErr)
 	}
 	return
 }
@@ -157,11 +166,11 @@ func (h *HtmlToEpub) add(html HtmlContent) (err error) {
 // Inline note images are already paired with the original note text. Assign
 // book-wide IDs instead of reusing the character position within each line.
 func (h *HtmlToEpub) linkImageNotes(doc *goquery.Document, chapter string) {
-	doc.Find("a.duokan-footnote").Each(func(_ int, a *goquery.Selection) {
+	eachImageNote(doc, func(a *goquery.Selection, note string) {
 		img := a.Find("img").First()
-		note, _ := img.Attr("zy-footnote")
-		if note == "" {
-			return
+		if i := len(h.notes); i < len(h.review) && h.review[i].Original == note {
+			note = h.review[i].Text
+			img.SetAttr("zy-footnote", note)
 		}
 		id := fmt.Sprintf("dd-note-%d", len(h.notes)+1)
 		a.SetAttr("id", "ref-"+id).SetAttr("href", h.notesFile+"#"+id).SetAttr("title", note)

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>脚注核对 · {{.Title}}</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:920px;padding:24px 16px 72px;font:16px/1.75 system-ui,"Microsoft YaHei",sans-serif;background:#f6f6f2;color:#1a3331}
+header{padding:22px 26px;background:#134840;color:white;border-radius:12px}h1{font-size:23px;margin:0 0 10px;overflow-wrap:anywhere}
+nav{display:flex;flex-wrap:wrap;gap:10px;background:#f6f6f2;padding:12px 0;position:sticky;top:0}input,select{padding:10px;font:inherit;background:white;border:1px solid #8facaa;border-radius:8px;min-width:0}input{flex:1;min-width:160px}
+article{background:white;padding:18px 22px;border-radius:12px;margin:0 0 14px;overflow-wrap:anywhere}
+h2{font-size:17px;margin:0 0 10px}p{margin:6px 0}small,summary{color:#506967}summary{cursor:pointer}.warn{color:#92411b;background:#fff1dd;padding:6px 10px}.ok{color:#116348;background:#e8f7ef;padding:6px 10px}
+@media print{nav{display:none}article{break-inside:avoid}}
+</style>
+<header><h1>{{.Title}}</h1>已检查 {{.Total}} 条脚注　·　待核 {{.Pending}} 条　·　自动补正 {{.Fixed}} 条</header>
+<p>待核数字保留原文。自动补正依据同书的完整引文或附近正文，未与纸书核对。同一条脚注可能既有补正也有待核项。序号按 EPUB 中的图片脚注顺序计算。</p>
+<nav><select id="mode" aria-label="筛选"><option value="">全部记录</option><option value="pending">只看待核</option><option value="fixed">只看已补正</option></select><input type="search" id="query" placeholder="搜索书中原文、章节或编号" aria-label="搜索清单"></nav>
+{{range .Items}}
+<article data-state="{{if .Issues}}pending {{end}}{{if .Evidence}}fixed{{end}}">
+<h2>第 {{.Number}} 条　<small>{{.Chapter}} · 章内第 {{.Local}} 条</small></h2>
+{{if .Issues}}<p class="warn"><b>待核</b>　{{range .Issues}}{{.}}　{{end}}</p>{{end}}
+<p><b>原注</b>　{{.Original}}</p>
+{{if .Evidence}}<p class="ok"><b>已补正</b>　{{.Text}}</p><p><small>依据　{{range .Evidence}}{{.}}　{{end}}</small></p>{{end}}
+{{if .Context}}<details><summary>查看附近正文</summary><p>{{.Context}}</p></details>{{end}}
+</article>
+{{else}}<p>本次未检出可疑数字。</p>{{end}}
+<script>
+const mode=document.querySelector('#mode'), query=document.querySelector('#query')
+function filter(){
+ for(const a of document.querySelectorAll('article')){
+  a.hidden=!a.dataset.state.includes(mode.value)||!a.textContent.includes(query.value.trim())
+ }
+}
+mode.onchange=query.oninput=filter
+</script>
+</html>

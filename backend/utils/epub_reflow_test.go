@@ -16,6 +16,8 @@ func TestEpubReflow(t *testing.T) {
 	t.Run("AnnotatedOverlap", checkAnnotatedOverlap)
 	t.Run("NoteContinuation", checkNoteContinuation)
 	t.Run("NoteDigits", checkNoteDigits)
+	t.Run("FootnoteAudit", checkFootnoteAudit)
+	t.Run("FootnoteEvidence", checkFootnoteEvidence)
 	last := HtmlEle{Name: "text", X: "888", Width: "16"}
 	if wrappedNoteX(last, "90") != "904" || wrappedNoteX(last, "906") != "906" {
 		t.Fatal("misplaced wrapped annotation")
