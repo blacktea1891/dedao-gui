@@ -12,8 +12,8 @@ import (
 )
 
 func TestEbookForbidden(t *testing.T) {
-	err := fmt.Errorf("chapter: %w", &services.HTTPStatusError{Code: 403})
-	if !ebookAccessDenied(BizTypeEbook, err) || ebookAccessDenied(BizTypeCourse, err) ||
+	denied := fmt.Errorf("chapter: %w", &services.HTTPStatusError{Code: 403})
+	if !ebookAccessDenied(BizTypeEbook, denied) || ebookAccessDenied(BizTypeCourse, denied) ||
 		ebookAccessDenied(BizTypeEbook, &services.HTTPStatusError{Code: 500}) {
 		t.Fatal("incorrect handling of wrapped HTTP error")
 	}
@@ -40,7 +40,7 @@ func TestEbookForbidden(t *testing.T) {
 	if err := db.Create(&tasks).Error; err != nil {
 		t.Fatal(err)
 	}
-	paused, err := r.pauseDeniedEbooks("current", err)
+	paused, err := r.pauseDeniedEbooks("current", denied)
 	if err != nil || len(paused) != 3 {
 		t.Fatalf("paused %d: %v", len(paused), err)
 	}

@@ -148,6 +148,9 @@ func (r *Repository) ConfirmEbookAccess() error {
 }
 
 func (r *Repository) pauseDeniedEbooks(id string, cause error) ([]DownloadTask, error) {
+	if cause == nil {
+		return nil, errors.New("缺少电子书暂停原因")
+	}
 	var paused []DownloadTask
 	var status *services.HTTPStatusError
 	code, reason := "EBOOK_PAUSED", cause.Error()
