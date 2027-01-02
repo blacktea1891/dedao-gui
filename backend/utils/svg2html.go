@@ -456,8 +456,10 @@ func OneByOneHtml(eType string, index int, svgContent *SvgContent, toc []EbookTo
 
 	// 原书已有目标时不要在前一行按 offset 创建同名目录锚点。
 	nativeIDs := make(map[string]bool)
+	var skip []int
 	if eType == eBookTypeEpub {
 		pages = normalizeEpubRows(pages)
+		skip = reconcileEpubScreens(pages)
 		for _, page := range pages {
 			for _, line := range page.lineContent {
 				if len(line) > 0 && line[0].ID != "" {
@@ -481,7 +483,7 @@ func OneByOneHtml(eType string, index int, svgContent *SvgContent, toc []EbookTo
 		rects := pg.rects
 		keys := pg.keys
 		if eType == eBookTypeEpub && pi > 0 && len(keys) > 0 {
-			keys = keys[epubOverlapCount(pages[pi-1], pg):]
+			keys = keys[skip[pi]:]
 			if len(keys) == 0 && prev.width > 0 {
 				// An entirely repeated screen must not interrupt a paragraph.
 				prev.page = pi

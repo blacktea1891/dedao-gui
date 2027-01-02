@@ -13,6 +13,9 @@ func TestEpubReflow(t *testing.T) {
 	t.Run("SmallPrint", checkSmallPrint)
 	t.Run("ByteOffsets", checkByteOffsets)
 	t.Run("MultiRowOverlap", checkMultiRowOverlap)
+	t.Run("AnnotatedOverlap", checkAnnotatedOverlap)
+	t.Run("NoteContinuation", checkNoteContinuation)
+	t.Run("NoteDigits", checkNoteDigits)
 	last := HtmlEle{Name: "text", X: "888", Width: "16"}
 	if wrappedNoteX(last, "90") != "904" || wrappedNoteX(last, "906") != "906" {
 		t.Fatal("misplaced wrapped annotation")
@@ -220,5 +223,97 @@ func checkMultiRowOverlap(t *testing.T) {
 	other.Fn.Href = "#another"
 	if sameEpubRow([]HtmlEle{line}, []HtmlEle{other}, true) {
 		t.Fatal("different note targets merged")
+	}
+}
+
+func checkAnnotatedOverlap(t *testing.T) {
+	text := HtmlEle{Name: "text", Content: "同一行正文的内容", Offset: "250", Len: "24", X: "90", Width: "800", Height: "20"}
+	note := HtmlEle{Name: "image", Class: "epub-footnote", Alt: "资料摘录", Href: "note.png", Width: "11", Offset: "274"}
+	page := func(row ...HtmlEle) chapterPage {
+		return chapterPage{width: 1000, keys: []float64{10}, lineContent: map[float64][]HtmlEle{10: row}}
+	}
+	for _, pages := range [][]chapterPage{
+		{page(text, note), page(text)},
+		{page(text), page(text, note)},
+		{page(text), page(text), page(text, note)},
+		{page(text, note, text), page(text, text)},
+	} {
+		originalLen := len(pages[0].lineContent[10])
+		got, _, err := OneByOneHtml(eBookTypeEpub, 1, &SvgContent{ChapterID: "test.xhtml"}, nil, pages)
+		if err != nil || strings.Count(got, "</p>") != 1 || strings.Count(got, "<sup>") != 1 || len(pages[0].lineContent[10]) != originalLen {
+			t.Fatalf("overlap lost note or modified input: %v %s", err, got)
+		}
+	}
+	for _, offset := range []string{"350", ""} {
+		other := text
+		other.Offset = offset
+		if epubOverlapCount(page(text, note), page(other)) != 0 {
+			t.Fatal("unrelated repetitions merged")
+		}
+	}
+	other := note
+	other.Alt = "另一条注释"
+	if epubOverlapCount(page(text, note), page(text, other)) != 0 {
+		t.Fatal("conflicting notes merged")
+	}
+	other.Class = "illustration"
+	if epubOverlapCount(page(text, other), page(text)) != 0 {
+		t.Fatal("illustration lost")
+	}
+	// The same marker wraps to the next screen. Its source position, not
+	// its wording (e.g. two separate notes saying 同上), identifies it.
+	tail := text
+	tail.Content, tail.Offset, tail.X = "。接下来的句子", "600", "113"
+	pg := page(text, note)
+	pg.keys = append(pg.keys, 42)
+	pg.lineContent[42] = []HtmlEle{tail}
+	got, _, err := OneByOneHtml(eBookTypeEpub, 1, &SvgContent{ChapterID: "test.xhtml"}, nil, []chapterPage{pg, page(note, tail)})
+	if err != nil || strings.Count(got, "<sup>") != 1 || strings.Count(got, "</p>") != 1 || strings.Count(got, tail.Content) != 1 {
+		t.Fatalf("wrapped note: %v %s", err, got)
+	}
+}
+
+func checkNoteContinuation(t *testing.T) {
+	note := HtmlEle{Name: "image", Class: "epub-footnote", Alt: "注释", Width: "11", Offset: "200"}
+	for _, tc := range []struct {
+		end, next, x, width string
+		hard, want          bool
+	}{
+		{"前文", "。下句", "113", "820", false, true},
+		{"前文", "与后文", "90", "797", false, true},
+		{"前文。", "下一段", "90", "797", false, false},
+		{"前文。”", "下一段", "90", "797", false, false},
+		{"前文", "另起一段", "122", "820", false, false},
+		{"短句", "另起一段", "90", "160", false, false},
+		{"保留换段", "。下句", "113", "820", true, false},
+	} {
+		a := HtmlEle{Name: "text", Content: tc.end, X: "90", Width: tc.width, Height: "20", Offset: "194", Len: "6", Newline: tc.hard}
+		b := HtmlEle{Name: "text", Content: tc.next, X: tc.x, Width: "300", Height: "20", Offset: "450", Len: "9"}
+		before := describeEpubLine([]HtmlEle{a, note}, 1000, 0, 10)
+		after := describeEpubLine([]HtmlEle{b}, 1000, 0, 42)
+		if before.continues(after) != tc.want {
+			t.Errorf("unexpected wrap: %+v", tc)
+		}
+	}
+}
+
+func checkNoteDigits(t *testing.T) {
+	const original = "1．1928年1月11日，第101—111页。2013年，编号101。"
+	sc := &SvgContent{ChapterID: "digits.xhtml", Contents: []string{fixtureScreenPage(1000,
+		fixtureScreenText(90, 300, "", "100", "资料来源"),
+		`<image x="390" y="100" width="11" height="11" offset="102" class="epub-footnote" alt="`+original+`" href="note.png"/>`)}}
+	got, _, err := OneByOneHtml(eBookTypeEpub, 1, sc, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(got))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := HtmlToEpub{notesFile: "notes.xhtml"}
+	h.linkImageNotes(doc, sc.ChapterID)
+	title, _ := doc.Find("a.duokan-footnote").Attr("title")
+	if title != original || len(h.notes) != 1 || !strings.Contains(h.notes[0], original) {
+		t.Fatalf("changed digits: %q %v", title, h.notes)
 	}
 }
