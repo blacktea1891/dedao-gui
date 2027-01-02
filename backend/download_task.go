@@ -32,6 +32,9 @@ func (a *App) ListDownloadTasks(query downloadmgr.ListTaskQuery) (result downloa
 		return
 	}
 	result, err = a.DownloadRepo.ListTasks(query)
+	if err == nil {
+		result.Ebook, err = a.DownloadRepo.EbookStats()
+	}
 	return
 }
 
@@ -76,4 +79,11 @@ func (a *App) ClearDownloadTasks(clearAll bool) (err error) {
 		return err
 	}
 	return a.DownloadManager.ClearTasks(clearAll)
+}
+
+func (a *App) ConfirmEbookAccess() error {
+	if err := a.ensureDownloadManager(); err != nil {
+		return err
+	}
+	return a.DownloadRepo.ConfirmEbookAccess()
 }

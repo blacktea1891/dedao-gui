@@ -194,8 +194,19 @@ func (m *Manager) execute(task DownloadTask) {
 		repo:   m.repo,
 		ctx:    m.ctx,
 	}
-	err := executor.Execute(ctx, &task, reporter)
-	if err != nil && ctx.Err() != nil {
+	var err error
+	if task.BizType == BizTypeEbook {
+		if checkErr := checkBudget(m.repo.db, time.Now()); checkErr != nil {
+			err = fmt.Errorf("%w: %w", services.ErrPagePaused, checkErr)
+		}
+		ctx = services.WithPageBudget(ctx, func() error {
+			return m.repo.reservePage(time.Now())
+		})
+	}
+	if err == nil {
+		err = executor.Execute(ctx, &task, reporter)
+	}
+	if err != nil && ctx.Err() != nil && !ebookAccessDenied(task.BizType, err) {
 		select {
 		case <-m.stopCh:
 			// Keep running tasks recoverable via MarkStartupRecover.
@@ -240,7 +251,7 @@ func (m *Manager) execute(task DownloadTask) {
 		return
 	}
 	if ebookAccessDenied(task.BizType, err) {
-		paused, pauseErr := m.repo.pauseDeniedEbooks(task.ID)
+		paused, pauseErr := m.repo.pauseDeniedEbooks(task.ID, err)
 		if pauseErr != nil {
 			fmt.Printf("暂停电子书队列失败: %v\n", pauseErr)
 			// Never schedule an automatic retry for a rejected request.
@@ -258,7 +269,8 @@ func (m *Manager) execute(task DownloadTask) {
 
 func ebookAccessDenied(bizType string, err error) bool {
 	var status *services.HTTPStatusError
-	return bizType == BizTypeEbook && errors.As(err, &status) && status.Code == http.StatusForbidden
+	return bizType == BizTypeEbook && (errors.Is(err, services.ErrPagePaused) ||
+		(errors.As(err, &status) && (status.Code == http.StatusForbidden || status.Code == http.StatusTooManyRequests)))
 }
 
 func (m *Manager) failTask(task DownloadTask, code, msg string) error {
@@ -399,6 +411,12 @@ func (e *EbookExecutor) Execute(ctx context.Context, task *DownloadTask, reporte
 	}
 	app.OutputDir = task.SaveDir
 	d := app.EBookDownload{
+		OnTitle: func(title string) {
+			if title != "" {
+				task.Title = title
+				reporter.repo.db.Model(&DownloadTask{}).Where("id = ?", task.ID).Update("title", title)
+			}
+		},
 		KeepCache:    task.PayloadJSON == "true",
 		Ctx:          ctx,
 		ID:           task.BizID,

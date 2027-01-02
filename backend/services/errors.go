@@ -12,8 +12,9 @@ import (
 // 403/429 是反爬/限流信号（常以 JSON body 出现，如 h.c=0 且 c=null，必须在解析内容前拦截）；
 // 400/401/404/496 重试也不会恢复。
 type HTTPStatusError struct {
-	Code int
-	URL  string
+	Code       int
+	URL        string
+	RetryAfter string
 	// FromHTMLPage 标记错误页来自 text/html 响应（区别于 JSON 形式），仅用于错误信息展示
 	FromHTMLPage bool
 }
@@ -71,7 +72,7 @@ func isPermanentError(err error) bool {
 	return false
 }
 
-// isRateLimited 429 限流：保留加长退避后重试
+// isRateLimited 判断是否收到服务端限流响应。
 func isRateLimited(err error) bool {
 	var se *HTTPStatusError
 	return errors.As(err, &se) && se.Code == http.StatusTooManyRequests

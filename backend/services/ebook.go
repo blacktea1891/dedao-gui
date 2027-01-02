@@ -23,8 +23,8 @@ const (
 	retryDelay = 1 * time.Second
 	// 缓存前缀
 	ebookPageCachePrefix = "ebook:page:"
-	// 缓存过期时间：24小时
-	ebookPageCacheTTL = 24 * time.Hour
+	// 已完成章节跨越暂停期仍可复用，成功导出后按用户选择清理
+	ebookPageCacheTTL = 72 * time.Hour
 	// 请求间隔时间范围（秒）
 	minRequestInterval = 1
 	maxRequestInterval = 3
@@ -32,10 +32,8 @@ const (
 	maxConsecutiveFailures = 3
 	// 全局请求令牌桶大小：1 表示不做开局突发，恒定按速率逐个放行
 	tokenBucketSize = 1
-	// 令牌产生速率（个/秒）：0.2 = 每 5 秒最多 1 个 get_pages 请求。
-	tokenRefillRate = 0.2
-	// 每次放行叠加的随机延迟范围 [requestDelayMin, requestDelayMax)：
-	// 相邻请求间隔 = 基础间隔 ± 两次延迟之差，约 3.3~6.7 秒且不可预测，避免固定节奏触发风控
+	// 分页请求的长期平均速率为每 10 秒一次，另有本地累计上限。
+	tokenRefillRate = 0.1
 	requestDelayMin = 300 * time.Millisecond
 	requestDelayMax = 2 * time.Second
 )
@@ -90,7 +88,7 @@ func (r *requestLimiter) getToken() time.Duration {
 
 	// 不管桶里有没有令牌都先扣一个：扣成负数表示已预支，后到者排在更后面
 	r.tokens--
-	// 在令牌桶节奏之上叠加随机延迟，使请求间隔落在 [delayMin, delayMax) 且不可预测
+	// 在令牌可用后额外等待，避免多个调用同时发出。
 	jitter := r.delayMin
 	if r.delayMax > r.delayMin {
 		jitter += time.Duration(rand.Float64() * float64(r.delayMax-r.delayMin))
@@ -287,6 +285,11 @@ func withRetryContext[T any](ctx context.Context, operation func() (T, error), c
 			return zero, ctx.Err()
 		}
 		result, err = operation()
+		// Preserve access errors even if cancellation raced with the response.
+		var status *HTTPStatusError
+		if errors.Is(err, ErrPagePaused) || (errors.As(err, &status) && status.antiSpider()) {
+			return zero, fmt.Errorf("获取章节 %s 失败: %w", chapterID, err)
+		}
 		if ctx.Err() != nil {
 			return zero, ctx.Err()
 		}
@@ -306,12 +309,6 @@ func withRetryContext[T any](ctx context.Context, operation func() (T, error), c
 		fmt.Printf("错误: %v\n", err)
 
 		if i < maxRetries-1 {
-			// 429 限流使用更长的退避时间
-			if isRateLimited(err) {
-				backoff = backoff * 3 // 更激进的退避
-				fmt.Printf("检测到限流（429），使用更长的等待时间\n")
-			}
-
 			fmt.Printf("将在 %v 后重试...\n", backoff)
 			select {
 			case <-time.After(backoff):
@@ -327,6 +324,16 @@ func withRetryContext[T any](ctx context.Context, operation func() (T, error), c
 	}
 
 	return zero, fmt.Errorf("获取章节 %s 失败: %w", chapterID, err)
+}
+
+// The download manager supplies a persistent budget for each page attempt.
+// It is checked after the rate limiter, including on transport retries.
+type pageBudgetKey struct{}
+
+var ErrPagePaused = errors.New("电子书分页请求已暂停")
+
+func WithPageBudget(ctx context.Context, reserve func() error) context.Context {
+	return context.WithValue(ctx, pageBudgetKey{}, reserve)
 }
 
 // EbookPages 使用默认大画布布局的 EbookPages
@@ -348,7 +355,11 @@ func (s *Service) EbookPagesContext(ctx context.Context, chapterID, token string
 			return nil, err
 		}
 
-		// 请求API获取数据
+		if reserve, ok := ctx.Value(pageBudgetKey{}).(func() error); ok {
+			if err := reserve(); err != nil {
+				return nil, fmt.Errorf("%w: %w", ErrPagePaused, err)
+			}
+		}
 		body, err := s.reqEbookPagesSized(chapterID, token, index, count, offset, layout)
 		if err != nil {
 			// 记录请求失败

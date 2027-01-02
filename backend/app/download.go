@@ -51,6 +51,7 @@ type OdobDownload struct {
 }
 
 type EBookDownload struct {
+	OnTitle      func(string)
 	KeepCache    bool
 	Ctx          context.Context
 	DownloadType int // 1:html, 2:PDF文档, 3:epub
@@ -352,14 +353,14 @@ func (d *EBookDownload) Download() error {
 		return err
 	}
 
-	title := strconv.Itoa(d.ID) + "_"
-	if detail.Title != "" {
-		title += detail.Title
-	} else if detail.OperatingTitle != "" {
-		title += detail.OperatingTitle
+	name := detail.Title
+	if name == "" {
+		name = detail.OperatingTitle
 	}
-
-	title += "_" + detail.BookAuthor
+	if d.OnTitle != nil {
+		d.OnTitle(name)
+	}
+	title := strconv.Itoa(d.ID) + "_" + name + "_" + detail.BookAuthor
 	if err = checkCanceled(d.Ctx); err != nil {
 		return err
 	}
@@ -411,7 +412,7 @@ func (d *EBookDownload) Download() error {
 		}
 	}
 
-	// 默认清除已导出书籍的页面，用户可选择保留到 24 小时 TTL 到期。
+	// 默认清除已导出书籍的页面，用户可选择保留到 72 小时 TTL 到期。
 	// 失败路径在 switch 内已 return err，走到这里即成功
 	if !d.KeepCache && d.DownloadType >= 1 && d.DownloadType <= 3 {
 		if clearErr := services.ClearBookCache(ebookCacheID(detail.Enid)); clearErr != nil {

@@ -3,7 +3,8 @@
     <el-tooltip content="下载任务" placement="left" :show-after="200">
       <el-badge
         :value="activeCount"
-        :hidden="activeCount === 0"
+        :hidden="activeCount === 0 && !stats?.reason"
+        :is-dot="activeCount === 0 && !!stats?.reason"
         :max="99"
         class="task-badge"
         :style="badgeStyle"
@@ -20,7 +21,7 @@
       </el-badge>
     </el-tooltip>
 
-    <el-drawer v-model="visible" title="下载任务" direction="rtl" size="560px">
+    <el-drawer v-model="visible" title="下载任务" direction="rtl" size="min(720px, 96vw)" body-class="download-task-body">
       <template #header>
         <div class="drawer-header">
           <span>下载任务</span>
@@ -32,7 +33,29 @@
         </div>
       </template>
 
-      <el-table :data="tasks" stripe border height="calc(100vh - 160px)" empty-text="暂无下载任务">
+      <section v-if="stats" class="ebook-stats" aria-label="本机电子书分页请求">
+        <div class="stats-line">
+          <strong>电子书分页请求</strong>
+          <el-tag size="small" :type="stats.reason ? 'warning' : 'info'">{{ stats.reason ? '已暂停' : '本机统计' }}</el-tag>
+        </div>
+        <div class="stats-line">
+          <span>近 1 小时 <b>{{ stats.hour }}</b> 次</span>
+          <span>近 24 小时 <b>{{ stats.day }}</b> / {{ stats.limit }} 次</span>
+        </div>
+        <el-progress :percentage="Math.min(100, stats.day * 100 / stats.limit)" :show-text="false" :stroke-width="5" />
+        <div class="stats-note">按最近 24 小时滚动统计，包含失败请求，读取缓存不计次数。</div>
+        <div v-if="stats.reason" class="ebook-pause" role="status">
+          <div>{{ stats.reason }}</div>
+          <div v-if="stats.until">最早可操作时间 {{ new Date(stats.until * 1000).toLocaleString() }}</div>
+          <div v-if="stats.confirm">请先确认得到网页版可以正常阅读。解除暂停后，仍需逐本点击“继续”。</div>
+          <div v-else>有剩余次数后，请手动继续下载。</div>
+          <el-button v-if="stats.confirm" size="small" type="warning" plain
+                     :disabled="!stats.canConfirm" :loading="confirming" @click="confirmAccess">
+            确认网页已恢复
+          </el-button>
+        </div>
+      </section>
+      <el-table :data="tasks" stripe border height="100%" empty-text="暂无下载任务">
         <el-table-column label="类型" width="80">
           <template #default="{ row }">
             <span>{{ bizTypeLabel(row.bizType) }}</span>
@@ -78,6 +101,7 @@
               </el-button>
               <el-button
                 v-if="canResume(row.status)"
+                :disabled="row.bizType === 'ebook' && !!stats?.reason"
                 size="small"
                 type="primary"
                 link
@@ -96,6 +120,7 @@
               </el-button>
               <el-button
                 v-if="canRetry(row.status)"
+                :disabled="row.bizType === 'ebook' && !!stats?.reason"
                 size="small"
                 type="primary"
                 link
@@ -115,11 +140,13 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Download } from '@element-plus/icons-vue'
-import { CancelDownloadTask, ClearDownloadTasks, ListDownloadTasks, PauseDownloadTask, ResumeDownloadTask, RetryDownloadTask } from '@backend-bindings/app'
+import { ConfirmEbookAccess, CancelDownloadTask, ClearDownloadTasks, ListDownloadTasks, PauseDownloadTask, ResumeDownloadTask, RetryDownloadTask } from '@backend-bindings/app'
 import * as downloadmgr from '@backend-bindings/downloadmgr/models';
 import { Events } from '@wailsio/runtime'
 
 const visible = ref(false)
+const stats = ref<downloadmgr.EbookStats>()
+const confirming = ref(false)
 const tasks = ref<downloadmgr.DownloadTask[]>([])
 let timer: number | undefined
 const position = ref({ x: 0, y: 0 })
@@ -141,7 +168,26 @@ const refresh = async () => {
     status: [],
     bizType: [],
   })
+  stats.value = resp?.ebook
   tasks.value = Array.isArray(resp?.list) ? resp.list : []
+}
+
+const confirmAccess = async () => {
+  confirming.value = true
+  try {
+    await ElMessageBox.confirm('已在得到网页版打开电子书并正常翻页？确认后只解除下载限制，暂停的任务不会自动启动。', '确认阅读权限', {
+      confirmButtonText: '已确认正常阅读',
+      cancelButtonText: '保持暂停',
+      type: 'warning',
+    })
+    await ConfirmEbookAccess()
+    await refresh()
+    ElMessage.success('已解除暂停，请选择要继续的电子书')
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.warning(String(error))
+  } finally {
+    confirming.value = false
+  }
 }
 
 const openPanel = async () => {
@@ -371,6 +417,51 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+:global(.download-task-body) {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+}
+:global(.download-task-body > .el-table) {
+  flex: 1 1 0;
+  min-height: 160px;
+}
+.ebook-stats {
+  flex: none;
+  display: grid;
+  gap: 9px;
+  padding: 14px 16px;
+  font-size: 14px;
+  border-radius: 10px;
+  border: 1px solid var(--el-border-color-lighter);
+  background: var(--el-fill-color-extra-light);
+  font-variant-numeric: tabular-nums;
+}
+.stats-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: space-between;
+}
+.stats-note {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.ebook-pause {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  line-height: 1.5;
+  border-top: 1px solid var(--el-border-color-lighter);
+  padding-top: 9px;
+  font-size: 13px;
+}
+.ebook-pause > div:first-child {
+  font-weight: 600;
+  color: var(--el-color-warning-dark-2);
+}
+
 .task-badge {
   position: fixed;
   z-index: 2100;

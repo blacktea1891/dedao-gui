@@ -76,6 +76,7 @@ type ListTaskQuery struct {
 }
 
 type ListTaskResult struct {
+	Ebook    EbookStats     `json:"ebook"`
 	List     []DownloadTask `json:"list"`
 	Total    int64          `json:"total"`
 	Page     int            `json:"page"`

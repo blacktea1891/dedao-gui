@@ -116,15 +116,7 @@ func (a *App) EbookDownload(id, dType int, enid string) error {
 
 func (a *App) EbookDownloadWithCache(id, dType int, enid string, keepCache bool) (err error) {
 	title := "电子书_" + strconv.Itoa(id)
-	if enid != "" {
-		if detail, e := app.EbookDetail(enid); e == nil && detail != nil {
-			if detail.Title != "" {
-				title = detail.Title
-			} else if detail.OperatingTitle != "" {
-				title = detail.OperatingTitle
-			}
-		}
-	}
+	// The worker fills in the actual title from its detail request.
 	_, err = a.CreateDownloadTask(downloadmgr.CreateTaskRequest{
 		BizType:      downloadmgr.BizTypeEbook,
 		PayloadJSON:  strconv.FormatBool(keepCache),

@@ -185,7 +185,7 @@ func handleHTTPResponse(resp *resty.Response, err error) (io.ReadCloser, error) 
 	// 403/429 常以 JSON body 出现（如 h.c=0 且 c=null），必须在解析内容之前拦截，
 	// 否则会被当作成功解析出空页面
 	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
-		return nil, &HTTPStatusError{Code: status, URL: resp.Request.URL}
+		return nil, &HTTPStatusError{Code: status, URL: resp.Request.URL, RetryAfter: resp.Header().Get("Retry-After")}
 	}
 
 	// HTML 错误页（如 <h2>403 Forbidden</h2>）

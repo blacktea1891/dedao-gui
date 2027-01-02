@@ -37,8 +37,11 @@
                 class="force-option"
             >强制重新下载（默认跳过已下载且完整的音频）</el-checkbox>
 
+            <p v-if="props.prodType === 2" class="metadata-hint">
+                中断后，已完成的章节最多缓存 72 小时。继续下载时优先使用缓存。
+            </p>
             <el-checkbox v-if="props.prodType === 2" v-model="keepCache" class="force-option">
-                导出后保留本地页面缓存（最多 24 小时，方便再次导出）
+                导出成功后也保留缓存至到期
             </el-checkbox>
 
             <div class="download-status">

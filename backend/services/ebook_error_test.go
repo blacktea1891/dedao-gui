@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -223,13 +224,14 @@ func Test404NotRetried(t *testing.T) {
 	}
 }
 
-// 429 限流保留重试并走加长退避
-func Test429RetriedWithLongerBackoff(t *testing.T) {
+// 429 不自动重试，保留服务器的等待要求。
+func Test429StopsImmediately(t *testing.T) {
 	resetRetryTestState(t)
 
 	var hits int32
 	s := newTestService(t, func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hits, 1)
+		w.Header().Set("Retry-After", "3600")
 		w.WriteHeader(http.StatusTooManyRequests)
 	})
 
@@ -237,8 +239,12 @@ func Test429RetriedWithLongerBackoff(t *testing.T) {
 	if err == nil {
 		t.Fatal("期望返回错误")
 	}
-	if got := atomic.LoadInt32(&hits); got != int32(maxRetries) {
-		t.Fatalf("429 应重试满 %d 次，实际 %d 次", maxRetries, got)
+	var se *HTTPStatusError
+	if !errors.As(err, &se) || se.Code != 429 || se.RetryAfter != "3600" {
+		t.Fatal(err)
+	}
+	if got := atomic.LoadInt32(&hits); got != 1 {
+		t.Fatalf("429 不应重试，实际 %d 次", got)
 	}
 	antispiderMutex.Lock()
 	defer antispiderMutex.Unlock()
@@ -268,5 +274,23 @@ func TestOtherBusinessErrorStillRetried(t *testing.T) {
 	var be *BusinessError
 	if !errors.As(err, &be) || be.Code != 9999 {
 		t.Fatalf("最终错误应保留 BusinessError 供上层判断: %v", err)
+	}
+}
+
+func TestPageBudgetStopsBeforeHTTP(t *testing.T) {
+	resetRetryTestState(t)
+	var hits int32
+	s := newTestService(t, func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.WriteHeader(http.StatusOK)
+	})
+	attempts := 0
+	ctx := WithPageBudget(context.Background(), func() error {
+		attempts++
+		return errors.New("paused")
+	})
+	_, err := s.EbookPagesContext(ctx, "chapter", "token", 0, 2, 0, EbookPageLayout{})
+	if !errors.Is(err, ErrPagePaused) || attempts != 1 || atomic.LoadInt32(&hits) != 0 {
+		t.Fatalf("paused request dispatched: %v, attempts=%d HTTP=%d", err, attempts, hits)
 	}
 }

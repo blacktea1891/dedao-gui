@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 type Repository struct {
@@ -26,10 +25,21 @@ func NewRepository() (*Repository, error) {
 	if err != nil {
 		return nil, err
 	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return nil, err
+	}
+	// Serialize local SQLite writes (dispatcher, progress and page budget).
+	sqlDB.SetMaxOpenConns(1)
 	if err = db.AutoMigrate(&DownloadTask{}, &DownloadTaskLog{}); err != nil {
 		return nil, err
 	}
-	return &Repository{db: db}, nil
+	repo := &Repository{db: db}
+	if err := repo.initBudget(); err != nil {
+		sqlDB.Close()
+		return nil, err
+	}
+	return repo, nil
 }
 
 func (r *Repository) DB() *gorm.DB {
@@ -47,12 +57,20 @@ func (r *Repository) CreateTask(req CreateTaskRequest) (*DownloadTask, error) {
 		Order("created_at DESC").
 		First(&existed).Error
 	if err == nil {
+		if existed.BizType == BizTypeEbook && existed.Status == StatusPaused {
+			return nil, errors.New("此书已暂停，请在下载任务面板中继续")
+		}
 		return &existed, nil
 	}
 	if err != nil && err != gorm.ErrRecordNotFound {
 		return nil, err
 	}
 
+	if req.BizType == BizTypeEbook {
+		if err := checkBudget(r.db, time.Now()); err != nil {
+			return nil, err
+		}
+	}
 	task := &DownloadTask{
 		ID:           uuid.NewString(),
 		BizType:      req.BizType,
@@ -129,7 +147,15 @@ func (r *Repository) ClaimPendingTasks(limit int) ([]DownloadTask, error) {
 	var selected []DownloadTask
 	now := time.Now()
 	err := r.db.Transaction(func(tx *gorm.DB) error {
+		// Keep one ebook in flight even when audio workers run concurrently.
+		nextBook := tx.Model(&DownloadTask{}).Select("id").
+			Where("biz_type = ? AND status = ?", BizTypeEbook, StatusPending).
+			Where("(next_retry_at IS NULL OR next_retry_at <= ?)", now).
+			Where("NOT EXISTS (SELECT 1 FROM download_tasks WHERE biz_type = ? AND status IN ?)",
+				BizTypeEbook, []string{StatusRunning, StatusQueued}).
+			Order("priority DESC, created_at ASC").Limit(1)
 		err := tx.Where("status = ?", StatusPending).
+			Where("(biz_type <> ? OR id IN (?))", BizTypeEbook, nextBook).
 			Where("(next_retry_at IS NULL OR next_retry_at <= ?)", now).
 			Order("priority DESC").
 			Order("created_at ASC").
@@ -177,21 +203,6 @@ func (r *Repository) startQueued(id string) (bool, error) {
 			"error_code": "", "error_message": "",
 		})
 	return result.RowsAffected == 1, result.Error
-}
-
-// Persist the pause in one statement, including pending retries and tasks
-// already buffered in the dispatcher. Other active workers own their tasks.
-func (r *Repository) pauseDeniedEbooks(id string) ([]DownloadTask, error) {
-	var paused []DownloadTask
-	err := r.db.Model(&paused).Clauses(clause.Returning{}).
-		Where("biz_type = ? AND (status IN ? OR (id = ? AND status = ?))",
-			BizTypeEbook, []string{StatusPending, StatusQueued}, id, StatusRunning).
-		Updates(map[string]interface{}{
-			"status": StatusPaused, "next_retry_at": nil, "updated_at": time.Now(),
-			"error_code":    "EBOOK_FORBIDDEN",
-			"error_message": "得到网页端拒绝访问（HTTP 403），电子书下载已暂停。请确认网页能正常阅读后手动继续。",
-		}).Error
-	return paused, err
 }
 
 func (r *Repository) UpdateTaskStatus(id string, status string, fields map[string]interface{}) error {
@@ -248,6 +259,11 @@ func (r *Repository) ResumeTask(id string) error {
 	if err != nil {
 		return err
 	}
+	if task.BizType == BizTypeEbook {
+		if err := checkBudget(r.db, time.Now()); err != nil {
+			return err
+		}
+	}
 	if task.Status != StatusPaused {
 		return errors.New("仅暂停中的任务可继续")
 	}
@@ -264,6 +280,11 @@ func (r *Repository) RetryTask(id string) error {
 	task, err := r.GetTask(id)
 	if err != nil {
 		return err
+	}
+	if task.BizType == BizTypeEbook {
+		if err := checkBudget(r.db, time.Now()); err != nil {
+			return err
+		}
 	}
 	if task.Status != StatusFailed && task.Status != StatusCanceled {
 		return errors.New("当前状态不允许重试")
